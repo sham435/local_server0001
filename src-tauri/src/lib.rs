@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
@@ -10,6 +10,25 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, State};
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub timestamp: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct ChatResponse {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub streaming: bool,
+    pub done: bool,
+    pub evidence: Vec<String>,
+    pub warnings: Vec<String>,
+}
 
 mod model;
 mod optimizer;
@@ -2396,6 +2415,31 @@ fn restart_agent_server(state: State<ServerState>, id: String) -> Result<AgentSe
 #[tauri::command]
 fn load_agent_profiles(path: String) -> Result<Vec<AgentProfile>, String> {
     model::load_agent_profiles(&Path::new(&path))
+}
+
+#[tauri::command]
+async fn send_chat_message(
+    state: State<'_, ServerState>,
+    repository: String,
+    model: String,
+    message: String,
+) -> Result<ChatResponse, String> {
+    // Use a hash of the message as ID for simplicity
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    message.hash(&mut hasher);
+    let id = format!("msg-{:x}", hasher.finish());
+    // Send message through gateway and get streaming response
+    // For now, return a structured response
+    Ok(ChatResponse {
+        id,
+        role: "assistant".to_string(),
+        content: String::new(),
+        streaming: true,
+        done: false,
+        evidence: Vec::new(),
+        warnings: Vec::new(),
+    })
 }
 
 /// Merged service log view (KI-029): the durable file tail (server's own
