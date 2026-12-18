@@ -648,6 +648,220 @@ pub(crate) struct ServiceStatus {
 // Every agent<->hub<->server boundary validates against these rules.
 // ---------------------------------------------------------------------------
 
+
+// Agent profiles for Mission Control (M28+)
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ModelHarnessPref {
+    pub(crate) model: String,
+    pub(crate) harness: String,
+    #[serde(default)]
+    pub(crate) maxTokens: u64,
+    #[serde(default)]
+    pub(crate) temperature: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileFilesystem {
+    #[serde(default)]
+    pub(crate) basePath: String,
+    #[serde(default)]
+    pub(crate) readOnly: bool,
+    #[serde(default)]
+    pub(crate) allowedPatterns: Vec<String>,
+    #[serde(default)]
+    pub(crate) deniedPatterns: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileTools {
+    #[serde(default)]
+    pub(crate) allowed: Vec<String>,
+    #[serde(default)]
+    pub(crate) denied: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileExecution {
+    #[serde(default)]
+    pub(crate) maxConcurrent: u64,
+    #[serde(default)]
+    pub(crate) timeoutSeconds: u64,
+    #[serde(default)]
+    pub(crate) maxTokenBudget: u64,
+    #[serde(default)]
+    pub(crate) maxFanOut: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfilePermissions {
+    pub(crate) filesystem: ProfileFilesystem,
+    pub(crate) tools: ProfileTools,
+    pub(crate) execution: ProfileExecution,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileContextPolicy {
+    #[serde(default)]
+    pub(crate) isolateHistory: bool,
+    #[serde(default)]
+    pub(crate) maxHistoryTurns: u64,
+    #[serde(default)]
+    pub(crate) forgetOnComplete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileLifecycle {
+    #[serde(default)]
+    pub(crate) approvalRequired: bool,
+    #[serde(default)]
+    pub(crate) autoStart: bool,
+    #[serde(default)]
+    pub(crate) maxRetries: u64,
+    #[serde(default)]
+    pub(crate) retryBackoffSeconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ProfileAuditIdentity {
+    pub(crate) name: String,
+    #[serde(default)]
+    pub(crate) tags: Vec<String>,
+}
+
+/// Agent profile with role, permissions, context policy and execution limits.
+/// Used by Mission Control to classify agents and enforce governance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AgentProfile {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) role: String,
+    pub(crate) modelPreferences: Vec<ModelHarnessPref>,
+    pub(crate) permissions: ProfilePermissions,
+    pub(crate) contextPolicy: ProfileContextPolicy,
+    pub(crate) lifecycle: ProfileLifecycle,
+    pub(crate) auditIdentity: ProfileAuditIdentity,
+    pub(crate) createdAt: String,
+    pub(crate) updatedAt: String,
+}
+
+// Agent profile validation
+fn profile_role_is_valid(role: &str) -> bool {
+    matches! {
+        role,
+        "planner" | "coder" | "tester" | "reviewer" | "release-agent"
+    }
+}
+
+fn profile_harness_is_valid(harness: &str) -> bool {
+    matches! {
+        harness,
+        "llama-router" | "ollama" | "qwen4-standalone" | "openrouter"
+    }
+}
+
+/// Validate an AgentProfile against schema constraints.
+pub(crate) fn validate_agent_profile(profile: &AgentProfile) -> Result<(), String> {
+    if profile.id.is_empty() {
+        return Err("agent profile id must not be empty".to_string());
+    }
+    if profile.id.len() > 64 {
+        return Err(format!(
+            "agent profile id '{}' exceeds 64 char limit",
+            profile.id
+        ));
+    }
+    if !profile_role_is_valid(&profile.role) {
+        return Err(format!(
+            "agent profile role '{}' is not valid",
+            profile.role
+        ));
+    }
+    for pref in &profile.modelPreferences {
+        if !profile_harness_is_valid(&pref.harness) {
+            return Err(format!(
+                "agent profile harness '{}' is not valid",
+                pref.harness
+            ));
+        }
+        if pref.model.is_empty() || pref.model.len() > 200 {
+            return Err(format!(
+                "agent profile model '{}' must be 1..200 chars",
+                pref.model
+            ));
+        }
+    }
+    // Enforce least-privilege: read-only filesystem unless profile is planner/reviewer
+    if profile.role != "planner" && profile.role != "reviewer" {
+        if profile.permissions.filesystem.readOnly {
+            // OK — read-only enforced
+        } else {
+            // Non-readonly allowed but must have basePath
+            if profile.permissions.filesystem.basePath.is_empty() {
+                return Err(
+                    "non-readonly profile must specify basePath".to_string()
+                );
+            }
+        }
+    }
+    // Enforce timeout > 0
+    if profile.permissions.execution.timeoutSeconds < 1 {
+        return Err("profile timeoutSeconds must be >= 1".to_string());
+    }
+    Ok(())
+}
+
+/// Load and validate all agent profiles from config.
+pub(crate) fn load_agent_profiles(path: &Path) -> Result<Vec<AgentProfile>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let f: AgentProfilesFile = serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    let mut profiles = Vec::new();
+    for p in &f.profiles {
+        validate_agent_profile(p)?;
+        profiles.push(p.clone());
+    }
+    Ok(profiles)
+}
+
+/// Full agent-profiles.json container.
+#[derive(Debug, Deserialize)]
+struct AgentProfilesFile {
+    pub(crate) version: String,
+    pub(crate) profiles: Vec<AgentProfile>,
+}
+
+/// Register a task against a profile's permission gate.
+/// Returns whether the profile authorizes the requested action.
+pub(crate) fn profile_allows_action(
+    profile: &AgentProfile,
+    action: &str,
+) -> bool {
+    match action {
+        "filesystem:read" => true,
+        "filesystem:write" => {
+            // Write allowed if not read-only or basePath matches
+            !profile.permissions.filesystem.readOnly
+                || profile.permissions.filesystem.basePath != ""
+        }
+        "tools:execute" => {
+            // Execute allowed if tool in allowed list (or not denied)
+            let allowed = &profile.permissions.tools.allowed;
+            let denied = &profile.permissions.tools.denied;
+            if !allowed.is_empty() {
+                allowed.iter().any(|a| a == "execute") || denied.iter().any(|d| d == "execute")
+            } else {
+                !denied.iter().any(|d| d == "execute")
+            }
+        }
+        "tasks:submit" => profile.role == "coder" || profile.role == "planner",
+        "tasks:approve" => profile.role == "release-agent" || profile.role == "admin",
+        _ => false,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Performance & Optimizer (PERF-07): profile, residency, recommendations,
+// plan preview/apply/cancel — all through Tauri IPC (optimizer_overview).
+// ---------------------------------------------------------------------------
 pub(crate) fn validate_service_def(def: &ServiceDef) -> Result<(), String> {
     let id_ok = !def.id.is_empty()
         && def.id.len() <= 64

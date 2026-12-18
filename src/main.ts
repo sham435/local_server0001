@@ -82,6 +82,23 @@ interface DebugReport {
   machine?: Array<{ label: string; value: string; status: string; fix_hint: string }>;
 }
 
+interface AgentProfile {
+  id: string;
+  name: string;
+  role: string;
+  modelPreferences: Array<{ model: string; harness: string; maxTokens?: number; temperature?: number }>;
+  permissions: {
+    filesystem: { basePath: string; readOnly?: boolean; allowedPatterns?: string[]; deniedPatterns?: string[] };
+    tools: { allowed?: string[]; denied?: string[] };
+    execution: { maxConcurrent?: number; timeoutSeconds?: number; maxTokenBudget?: number; maxFanOut?: number };
+  };
+  contextPolicy: { isolateHistory?: boolean; maxHistoryTurns?: number; forgetOnComplete?: boolean };
+  lifecycle: { approvalRequired?: boolean; autoStart?: number; maxRetries?: number; retryBackoffSeconds?: number };
+  auditIdentity: { name: string; tags?: string[] };
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface TaskRecord {
   id: string;
   agent: string;
@@ -550,6 +567,50 @@ async function refreshAgentServers() {
 }
 
 // ---------------------------------------------------------------------------
+// Agent Registry (M28): load, display and manage agent profiles
+// ---------------------------------------------------------------------------
+
+async function refreshAgentProfiles() {
+  let profiles: AgentProfile[];
+  try {
+    profiles = await invoke<AgentProfile[]>("load_agent_profiles", { path: "config/agent-profiles.json" });
+  } catch (e) {
+    $("profile-list").textContent = `⚠ Failed to load profiles: ${String(e)}`;
+    return;
+  }
+  $("profile-list").innerHTML = "";
+  if (profiles.length === 0) {
+    $("profile-list").innerHTML = `<div class="dim">No agent profiles configured</div>`;
+    return;
+  }
+  for (const p of profiles) {
+    const card = document.createElement("div");
+    card.className = "agent-card";
+    card.innerHTML = `
+      <div class="agent-head">
+        <span class="agent-title">
+          <span class="agent-dot" style="color:var(--lsms-text)">●</span>
+          <b>${p.name}</b> (${p.role})
+        </span>
+      </div>
+      <div class="agent-meta dim">
+        model: ${p.modelPreferences
+          .map((m) => `${m.model}@${m.harness}`)
+          .join(", ") || "—"} · ${p.lifecycle.approvalRequired ? "approval required" : "auto-start"} · maxConcurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}
+      </div>
+      <div class="agent-actions">
+        <button class="ghost" title="View details">Details</button>
+      </div>
+    `;
+    const actions = card.querySelector(".agent-actions");
+    actions?.addEventListener("click", () => {
+      alert(`Profile: ${p.name}\nRole: ${p.role}\nID: ${p.id}\nModels: ${p.modelPreferences.length} preferences\nApproval required: ${p.lifecycle.approvalRequired}\nMax concurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}`);
+    });
+    $("profile-list").appendChild(card);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Performance & Optimizer (PERF-07): profile, residency, recommendations,
 // plan preview/apply/cancel — all through Tauri IPC (optimizer_overview).
 // ---------------------------------------------------------------------------
@@ -944,6 +1005,8 @@ async function refresh() {
   if (Date.now() - launchedAt < 12000) {
     document.querySelector(".popover")?.scrollTo(0, 0);
   }
+  // Load agent profiles for Mission Control (M28)
+  await refreshAgentProfiles();
   let state: RouterState;
   try {
     state = await invoke<RouterState>("fetch_status");

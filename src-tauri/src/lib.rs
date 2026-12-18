@@ -41,7 +41,7 @@ use model::{
     tokens_from_env, validate_task_submission,
     AgentServer, DebugCheck, DebugReport, HubClient, PortState, RepoDef, RepoInfo, RepoSnapshot,
     ServiceDef,
-    ServiceStatus, TaskRecord,
+    ServiceStatus, TaskRecord, AgentProfile,
 };
 
 const HOST: &str = "127.0.0.1";
@@ -2391,6 +2391,11 @@ fn stop_agent_server(state: State<ServerState>, id: String) -> Result<AgentServe
 #[tauri::command]
 fn restart_agent_server(state: State<ServerState>, id: String) -> Result<AgentServer, String> {
     restart_agent_server_inner(&state, &id)
+}
+
+#[tauri::command]
+fn load_agent_profiles(path: String) -> Result<Vec<AgentProfile>, String> {
+    model::load_agent_profiles(&Path::new(&path))
 }
 
 /// Merged service log view (KI-029): the durable file tail (server's own
@@ -6281,6 +6286,7 @@ pub fn run() {
             stop_agent_server,
             restart_agent_server,
             adopt_agent_server,
+            load_agent_profiles,
             open_big_window,
             apply_wired_limit,
             set_wired_limit,

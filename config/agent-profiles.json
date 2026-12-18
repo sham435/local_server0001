@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "$id": "file:///Users/sham4/local-server/config/agent-profiles.json",
+  "title": "Agent Profiles Configuration",
+  "type": "object",
+  "description": "Versioned agent profiles with roles, skills, permissions and execution policies for Mission Control orchestration",
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "Profile schema version"
+    },
+    "profiles": {
+      "type": "array",
+      "description": "List of agent profiles",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "role", "modelPreferences", "permissions"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Unique profile identifier"
+          },
+          "name": {
+            "type": "string",
+            "description": "Human-readable profile name"
+          },
+          "role": {
+            "type": "string",
+            "enum": ["planner", "coder", "tester", "reviewer", "release-agent"],
+            "description": "Role specialization"
+          },
+          "modelPreferences": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["model", "harness"],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "description": "Logical model identifier"
+                },
+                "harness": {
+                  "type": "string",
+                  "enum": ["llama-router", "ollama", "qwen4-standalone", "openrouter"],
+                  "description": "Inference backend"
+                },
+                "maxTokens": {
+                  "type": "integer",
+                  "description": "Maximum tokens per task"
+                },
+                "temperature": {
+                  "type": "number",
+                  "description": "Sampling temperature"
+                }
+              }
+            },
+            "description": "Preferred model/harness combinations"
+          },
+          "permissions": {
+            "type": "object",
+            "required": ["filesystem", "tools", "execution"],
+            "properties": {
+              "filesystem": {
+                "type": "object",
+                "properties": {
+                  "basePath": {
+                    "type": "string",
+                    "description": "Working directory base path"
+                  },
+                  "readOnly": {
+                    "type": "boolean",
+                    "description": "Restrict to read-only operations"
+                  },
+                  "allowedPatterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Glob patterns for allowed paths"
+                  },
+                  "deniedPatterns": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Glob patterns for denied paths"
+                  }
+                },
+                "description": "Filesystem scope and restrictions"
+              },
+              "tools": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": ["read", "write", "execute", "test", "git", "bash", "curl", "api"],
+                  "description": "Allowed tool categories"
+                },
+                "description": "Tool permission categories"
+              },
+              "execution": {
+                "type": "object",
+                "properties": {
+                  "maxConcurrent": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Maximum parallel executions"
+                  },
+                  "timeoutSeconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Default task timeout"
+                  },
+                  "maxTokenBudget": {
+                    "type": "integer",
+                    "description": "Maximum tokens per task execution"
+                  },
+                  "maxFanOut": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Maximum sub-task fan-out"
+                  }
+                },
+                "description": "Execution resource limits"
+              }
+            },
+            "description": "Permission configuration"
+          },
+          "contextPolicy": {
+            "type": "object",
+            "properties": {
+              "isolateHistory": {
+                "type": "boolean",
+                "description": "Whether to isolate conversation/history per task"
+              },
+              "maxHistoryTurns": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Maximum conversation history turns to retain"
+              },
+              "forgetOnComplete": {
+                "type": "boolean",
+                "description": "Forget context after task completion"
+              }
+            },
+            "description": "Context isolation and retention policy"
+          },
+          "auditIdentity": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "description": "Audit log identity name"
+              },
+              "tags": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "Audit tags for categorization"
+              }
+            },
+            "description": "Audit trail identity"
+          },
+          "lifecycle": {
+            "type": "object",
+            "properties": {
+              "approvalRequired": {
+                "type": "boolean",
+                "description": "Whether task execution requires explicit approval"
+              },
+              "autoStart": {
+                "type": "boolean",
+                "description": "Whether tasks start automatically"
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Maximum automatic retry attempts"
+              },
+              "retryBackoffSeconds": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Backoff time between retries"
+              }
+            },
+            "description": "Execution lifecycle policy"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Profile creation timestamp"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Last update timestamp"
+          }
+        }
+      }
+    }
+  },
+  "required": ["version", "profiles"],
+  "additionalProperties": false
+}

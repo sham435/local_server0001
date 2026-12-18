@@ -183,6 +183,19 @@
               <pre id="repo-out">Run Snapshot or Debug for the selected repo.</pre>
             </div>
           </section>
+          <!-- Agent Registry screen (M28) -->
+          <section class="screen" id="screen-agent-registry" role="tabpanel" aria-label="Agent Registry">
+            <section class="card">
+              <h2>Agent Registry <small>profiles with roles, skills and permissions</small></h2>
+              <div class="dim" style="font-size:11.5px">Load profiles from config and assign to missions.</div>
+              <div class="row" style="margin-top:12px">
+                <button id="profile-new" class="ghost">New Profile</button>
+                <button id="profile-import" class="ghost">Import</button>
+                <button id="profile-export" class="ghost">Export</button>
+              </div>
+              <div id="profile-list" class="dim" style="margin-top:8px; max-height:400px; overflow-y:auto"></div>
+            </section>
+          </section>
           <section class="card">
             <h2>Collective intelligence <small>capability of the assistant · one task, many local models</small></h2>
             <div class="dim" style="font-size:11.5px">No fixed roles: <b>local-auto</b> picks one verified pool member from measured outcomes; <b>local-collective</b> runs an admission-gated sequential collaboration (analyze → synthesize, unload+verify between heavy stages). Parallel collaboration is refused on 24 GB by policy.</div>
