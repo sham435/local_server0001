@@ -1,0 +1,28 @@
+{
+  "repos": [
+    {
+      "id": "local-server",
+      "name": "local-server (this app)",
+      "path": "~/local-server",
+      "description": "Tauri v2 menu-bar hub: llama.cpp router + Ollama + all local servers, AI agent hub, task runner",
+      "related_ports": [8080, 8910, 11434],
+      "expect_paths": ["config/services.json", "config/schema.json", "config/models.ini", "src-tauri/Cargo.toml", "bonsai227b/bin/mac/llama-server"]
+    },
+    {
+      "id": "bonsai227b",
+      "name": "Bonsai 2 (models + llama-server)",
+      "path": "~/local-server/bonsai227b",
+      "description": "Ternary-Bonsai-2 GGUF models (27B/2B + mmproj) and the bundled llama-server build 10787; moved here by rename from ~/bonsai227b-shamsai/bonsai227b",
+      "related_ports": [8080, 8910],
+      "expect_paths": ["bin/mac/llama-server", "models/bonsai2-gguf/27B/Ternary-Bonsai-2-27B-PQ2_0.gguf", "models/bonsai2-gguf/2B/Ternary-Bonsai-2-2B-PQ2_0.gguf"]
+    },
+    {
+      "id": "shams-ai",
+      "name": "Shams AI (Rails)",
+      "path": "~/bonsai227b-shamsai/shamsai/shams",
+      "description": "Rails app (Puma :3001) and Docker stack connecting via BONSAI2_BASE_URL :8080/v1 and OLLAMA_HOST :11434; has its own full doc set in-repo",
+      "related_ports": [3001, 8080, 11434],
+      "expect_paths": ["Gemfile", "config.ru", "config/database.yml"]
+    }
+  ]
+}

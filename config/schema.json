@@ -1,0 +1,1467 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "local-server/central-schema",
+  "title": "local-server central schema",
+  "description": "Single contract controlling the universal local AI hub: the service registry (config/services.json), hub agent clients, and task-based agent<->server communication. Implemented by src-tauri/src/model.rs (MVC Model); enforced by the Controller (src-tauri/src/lib.rs) on every boundary. Nothing runs unless it validates against this schema.",
+  "$defs": {
+    "service": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "port",
+        "probe",
+        "control"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9@._-]*$",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "probe": {
+          "type": "string",
+          "description": "'tcp' or 'http:<path>'",
+          "pattern": "^(tcp|http:/[^\\s]*)$"
+        },
+        "control": {
+          "enum": [
+            "spawn",
+            "brew",
+            "monitor"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "brew_name": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "agent_server": {
+          "type": "boolean"
+        },
+        "program": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "maxItems": 64
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "control": {
+                "const": "spawn"
+              }
+            },
+            "required": [
+              "control"
+            ]
+          },
+          "then": {
+            "required": [
+              "program"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "control": {
+                "const": "brew"
+              }
+            },
+            "required": [
+              "control"
+            ]
+          },
+          "then": {
+            "required": [
+              "brew_name"
+            ]
+          }
+        }
+      ]
+    },
+    "servicesFile": {
+      "type": "object",
+      "required": [
+        "services"
+      ],
+      "properties": {
+        "services": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/service"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "hubClient": {
+      "type": "object",
+      "required": [
+        "client",
+        "name",
+        "base_url",
+        "model",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "client": {
+          "enum": [
+            "Qoder",
+            "OpenCode",
+            "Shams AI",
+            "Ollama",
+            "local-server UI"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "base_url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "maxLength": 300
+        },
+        "model": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "status": {
+          "enum": [
+            "online",
+            "offline",
+            "cloud"
+          ]
+        }
+      }
+    },
+    "repo": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9@._-]*$",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "path": {
+          "type": "string",
+          "pattern": "^(~|/)",
+          "maxLength": 512
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "related_ports": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "maxItems": 16
+        },
+        "expect_paths": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "maxItems": 32
+        }
+      }
+    },
+    "reposFile": {
+      "type": "object",
+      "required": [
+        "repos"
+      ],
+      "properties": {
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/repo"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "taskStatus": {
+      "enum": [
+        "queued",
+        "running",
+        "completed",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "id",
+        "agent",
+        "service",
+        "model",
+        "prompt",
+        "status",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^t-[0-9]+$"
+        },
+        "agent": {
+          "enum": [
+            "local-server UI",
+            "Qoder",
+            "OpenCode",
+            "Shams AI",
+            "Ollama",
+            "Repo agent"
+          ]
+        },
+        "service": {
+          "enum": [
+            "llama-router",
+            "ollama"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        },
+        "status": {
+          "$ref": "#/$defs/taskStatus"
+        },
+        "result": {
+          "type": "string",
+          "maxLength": 20000
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "started_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "finished_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "taskSubmission": {
+      "type": "object",
+      "required": [
+        "service",
+        "model",
+        "prompt"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "agent": {
+          "enum": [
+            "local-server UI",
+            "Qoder",
+            "OpenCode",
+            "Shams AI",
+            "Ollama",
+            "Repo agent"
+          ],
+          "default": "local-server UI"
+        },
+        "service": {
+          "enum": [
+            "llama-router",
+            "ollama"
+          ]
+        },
+        "model": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "prompt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000
+        }
+      }
+    },
+    "resourceUsage": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "port",
+        "control",
+        "cpu_percent",
+        "mem_mb",
+        "online",
+        "managed",
+        "rss_mb"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "control": {
+          "enum": [
+            "spawn",
+            "brew",
+            "monitor"
+          ]
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cpu_percent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mem_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "rss_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "controllable": {
+          "type": "boolean"
+        },
+        "control_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "systemResources": {
+      "type": "object",
+      "required": [
+        "total_mem_mb",
+        "used_mem_mb",
+        "free_mem_mb",
+        "pressure",
+        "wired_limit_mb",
+        "wired_ok",
+        "compressed_mb",
+        "swap_used_mb",
+        "swap_in_per_sec",
+        "swap_out_per_sec",
+        "gpu_metrics_available"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total_mem_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used_mem_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "free_mem_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pressure": {
+          "enum": [
+            "ok",
+            "elevated",
+            "high",
+            "critical"
+          ]
+        },
+        "wired_limit_mb": {
+          "type": "string"
+        },
+        "wired_ok": {
+          "type": "boolean"
+        },
+        "compressed_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "swap_used_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "swap_in_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "swap_out_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "gpu_metrics_available": {
+          "type": "boolean"
+        }
+      }
+    },
+    "agentServer": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "status",
+        "health",
+        "base_url",
+        "managed",
+        "cpu_percent",
+        "mem_mb",
+        "last_error",
+        "ownership",
+        "capabilities",
+        "adoption",
+        "endpoint_conflict",
+        "port",
+        "rss_mb",
+        "conflict_owner_pid",
+        "conflict_owner_service_id",
+        "conflict_owner_ownership",
+        "runtime_ownership",
+        "configured_manager",
+        "readiness",
+        "model_state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "running",
+            "stopped",
+            "starting",
+            "stopping",
+            "failed"
+          ]
+        },
+        "health": {
+          "enum": [
+            "healthy",
+            "degraded",
+            "unhealthy",
+            "unknown"
+          ]
+        },
+        "base_url": {
+          "type": "string",
+          "pattern": "^https?://"
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cpu_percent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mem_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "last_error": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ownership": {
+          "enum": [
+            "app_spawn",
+            "homebrew",
+            "launchagent",
+            "external",
+            "monitor"
+          ]
+        },
+        "adoption": {
+          "enum": [
+            "none",
+            "pending",
+            "adopted"
+          ]
+        },
+        "endpoint_conflict": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "rss_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "capabilities": {
+          "$ref": "#/$defs/agentCapabilities"
+        },
+        "conflict_owner_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "conflict_owner_service_id": {
+          "type": "string"
+        },
+        "conflict_owner_ownership": {
+          "type": "string"
+        },
+        "runtime_ownership": {
+          "enum": [
+            "supervised",
+            "recovered",
+            "launchagent",
+            "homebrew",
+            "app_orphaned",
+            "external",
+            "monitor",
+            "none"
+          ]
+        },
+        "configured_manager": {
+          "enum": [
+            "spawn",
+            "launchagent",
+            "homebrew",
+            "monitor"
+          ]
+        },
+        "readiness": {
+          "enum": [
+            "ready",
+            "warming",
+            "not_ready"
+          ]
+        },
+        "model_state": {
+          "enum": [
+            "loaded",
+            "loading",
+            "unloaded",
+            "failed"
+          ]
+        }
+      }
+    },
+    "runtimeInstance": {
+      "type": "object",
+      "required": [
+        "instance_id",
+        "service_id",
+        "lifecycle",
+        "health",
+        "readiness",
+        "port",
+        "ownership",
+        "adoption",
+        "endpoint_conflict",
+        "cpu_percent",
+        "mem_mb",
+        "managed",
+        "last_error",
+        "rss_mb",
+        "conflict_owner_pid",
+        "conflict_owner_service_id",
+        "conflict_owner_ownership",
+        "runtime_ownership",
+        "configured_manager"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "instance_id": {
+          "type": "string"
+        },
+        "service_id": {
+          "type": "string"
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process_ids": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lifecycle": {
+          "enum": [
+            "running",
+            "stopped",
+            "starting",
+            "stopping",
+            "failed",
+            "unknown"
+          ]
+        },
+        "health": {
+          "enum": [
+            "healthy",
+            "degraded",
+            "unhealthy",
+            "unknown"
+          ]
+        },
+        "readiness": {
+          "enum": [
+            "ready",
+            "warming",
+            "not_ready"
+          ]
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "ownership": {
+          "enum": [
+            "app_spawn",
+            "homebrew",
+            "launchagent",
+            "external",
+            "monitor"
+          ]
+        },
+        "adoption": {
+          "enum": [
+            "none",
+            "pending",
+            "adopted"
+          ]
+        },
+        "endpoint_conflict": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "cpu_percent": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mem_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "managed": {
+          "type": "boolean"
+        },
+        "last_error": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "rss_mb": {
+          "type": "number",
+          "minimum": 0
+        },
+        "conflict_owner_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "conflict_owner_service_id": {
+          "type": "string"
+        },
+        "conflict_owner_ownership": {
+          "type": "string"
+        },
+        "runtime_ownership": {
+          "enum": [
+            "supervised",
+            "recovered",
+            "launchagent",
+            "homebrew",
+            "app_orphaned",
+            "external",
+            "monitor",
+            "none"
+          ]
+        },
+        "configured_manager": {
+          "enum": [
+            "spawn",
+            "launchagent",
+            "homebrew",
+            "monitor"
+          ]
+        }
+      }
+    },
+    "modelRuntime": {
+      "type": "object",
+      "required": [
+        "model_id",
+        "runtime_instance_id",
+        "state"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "type": "string"
+        },
+        "runtime_instance_id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "loaded",
+            "unloaded",
+            "loading",
+            "unloading",
+            "failed"
+          ]
+        }
+      }
+    },
+    "operationRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "service_id",
+        "detail",
+        "status",
+        "started_at",
+        "finished_at",
+        "error"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "service_id": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed"
+          ]
+        },
+        "started_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "finished_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "runtimeSnapshot": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "stale",
+        "instances",
+        "models",
+        "connections",
+        "resources",
+        "system",
+        "source",
+        "freshness",
+        "warnings",
+        "optimizer"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "observed_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale": {
+          "type": "boolean"
+        },
+        "instances": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/runtimeInstance"
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/modelRuntime"
+          }
+        },
+        "connections": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hubClient"
+          }
+        },
+        "resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/resourceUsage"
+          }
+        },
+        "system": {
+          "$ref": "#/$defs/systemResources"
+        },
+        "source": {
+          "type": "string"
+        },
+        "freshness": {
+          "enum": [
+            "live",
+            "stale"
+          ]
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 10
+        },
+        "optimizer": {
+          "$ref": "#/$defs/optimizerView"
+        }
+      }
+    },
+    "watchdogAlert": {
+      "type": "object",
+      "required": [
+        "code",
+        "level",
+        "message",
+        "action",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "pressure_critical",
+            "pressure_high",
+            "parallel_heavy",
+            "single_huge",
+            "swap_thrash"
+          ]
+        },
+        "level": {
+          "enum": [
+            "warn",
+            "critical"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "action": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "optimiseReport": {
+      "type": "object",
+      "required": [
+        "steps",
+        "advice",
+        "freed_mb"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "advice": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "freed_mb": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "taskTransitions": {
+      "description": "Allowed status transitions (enforced by can_transition in model.rs). Terminal states have no outgoing transitions.",
+      "type": "object",
+      "properties": {
+        "queued": {
+          "enum": [
+            "running",
+            "cancelled"
+          ]
+        },
+        "running": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "completed": {
+          "enum": []
+        },
+        "failed": {
+          "enum": []
+        },
+        "cancelled": {
+          "enum": []
+        }
+      }
+    },
+    "agentCapabilities": {
+      "type": "object",
+      "required": [
+        "start",
+        "stop",
+        "restart",
+        "health_check",
+        "resource_monitoring"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": "boolean"
+        },
+        "stop": {
+          "type": "boolean"
+        },
+        "restart": {
+          "type": "boolean"
+        },
+        "health_check": {
+          "type": "boolean"
+        },
+        "resource_monitoring": {
+          "type": "boolean"
+        }
+      }
+    },
+    "optimizerProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "heavy_models_max_loaded",
+        "heavy_inference_concurrency",
+        "memory_headroom_mb",
+        "idle_eviction_seconds",
+        "autoload_on_demand",
+        "preload",
+        "auto_stop_external",
+        "gateway_queue"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "heavy_models_max_loaded": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "heavy_inference_concurrency": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        },
+        "memory_headroom_mb": {
+          "type": "integer",
+          "minimum": 2048,
+          "maximum": 16384
+        },
+        "idle_eviction_seconds": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 3600
+        },
+        "autoload_on_demand": {
+          "type": "boolean"
+        },
+        "preload": {
+          "type": "boolean"
+        },
+        "auto_stop_external": {
+          "type": "boolean",
+          "const": false
+        },
+        "ollama_max_loaded_models": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ollama_num_parallel": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "ollama_keep_alive": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "ollama_max_queue": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "gateway_queue": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "optimizerAdmission": {
+      "type": "object",
+      "required": [
+        "action",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "enum": [
+            "allow",
+            "warn",
+            "deny"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 400
+        }
+      }
+    },
+    "optimizerResidencyEntry": {
+      "type": "object",
+      "required": [
+        "model_id",
+        "instance_id",
+        "state",
+        "pinned",
+        "est_mb",
+        "evictable"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "instance_id": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "state": {
+          "enum": [
+            "unloaded",
+            "loading",
+            "ready",
+            "active",
+            "idle",
+            "evicting",
+            "failed"
+          ]
+        },
+        "last_inference_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "est_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "evictable": {
+          "type": "boolean"
+        }
+      }
+    },
+    "optimizerView": {
+      "type": "object",
+      "required": [
+        "profile",
+        "admission",
+        "residency"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/optimizerProfile"
+        },
+        "admission": {
+          "$ref": "#/$defs/optimizerAdmission"
+        },
+        "residency": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/optimizerResidencyEntry"
+          },
+          "maxItems": 16
+        }
+      }
+    },
+    "optimizerPlanChange": {
+      "type": "object",
+      "required": [
+        "target",
+        "setting",
+        "current",
+        "proposed",
+        "requires_restart"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "setting": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "current": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "proposed": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "requires_restart": {
+          "type": "boolean"
+        }
+      }
+    },
+    "optimizerPlan": {
+      "type": "object",
+      "required": [
+        "id",
+        "created_at",
+        "expires_at",
+        "profile_id",
+        "scope",
+        "changes",
+        "risks",
+        "revision",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "created_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "expires_at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "profile_id": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/optimizerPlanChange"
+          },
+          "maxItems": 16
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8
+        },
+        "revision": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "status": {
+          "enum": [
+            "preview",
+            "applied",
+            "cancelled",
+            "rolled_back",
+            "expired",
+            "stale",
+            "failed"
+          ]
+        },
+        "backup_path": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "backup_hash": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "applied_at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "applied_hash": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "verify": {
+          "type": "string",
+          "maxLength": 400
+        }
+      }
+    },
+    "telemetrySample": {
+      "type": "object",
+      "required": [
+        "at",
+        "free_mb",
+        "pressure"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "free_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "used_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compressed_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "swap_used_mb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pressure": {
+          "type": "string"
+        },
+        "swap_in_per_sec": {
+          "type": "number",
+          "minimum": 0
+        },
+        "swap_out_per_sec": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "eventRecord": {
+      "type": "object",
+      "required": [
+        "id",
+        "at",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "at": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "kind": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "data": {
+          "type": "object"
+        }
+      }
+    }
+  },
+  "properties": {
+    "services": {
+      "$ref": "#/$defs/servicesFile"
+    },
+    "hubClient": {
+      "$ref": "#/$defs/hubClient"
+    },
+    "task": {
+      "$ref": "#/$defs/task"
+    },
+    "taskSubmission": {
+      "$ref": "#/$defs/taskSubmission"
+    },
+    "repo": {
+      "$ref": "#/$defs/repo"
+    },
+    "reposFile": {
+      "$ref": "#/$defs/reposFile"
+    },
+    "resourceUsage": {
+      "$ref": "#/$defs/resourceUsage"
+    },
+    "systemResources": {
+      "$ref": "#/$defs/systemResources"
+    },
+    "watchdogAlert": {
+      "$ref": "#/$defs/watchdogAlert"
+    },
+    "optimiseReport": {
+      "$ref": "#/$defs/optimiseReport"
+    },
+    "agentServer": {
+      "$ref": "#/$defs/agentServer"
+    },
+    "runtimeSnapshot": {
+      "$ref": "#/$defs/runtimeSnapshot"
+    },
+    "runtimeInstance": {
+      "$ref": "#/$defs/runtimeInstance"
+    },
+    "modelRuntime": {
+      "$ref": "#/$defs/modelRuntime"
+    },
+    "operationRecord": {
+      "$ref": "#/$defs/operationRecord"
+    }
+  }
+}

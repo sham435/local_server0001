@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Local Server Management Studio</title>
+  </head>
+  <body>
+    <div id="app" class="popover">
+      <header>
+        <div id="status">○ Offline</div>
+        <div id="wired" class="sub">Metal limit: …</div>
+        <div class="mem-bar" title="Unified memory used (active + wired + compressor) of total" role="progressbar" aria-label="Unified memory usage percent" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="mem-fill"></i></div>
+      </header>
+
+      <div id="watchdog-alerts"></div>
+
+      <div class="row controls">
+        <button id="router-btn">Start router</button>
+        <button id="apply-limit" class="ghost" title="Toggle Metal wired limit: 18944 MB on / 0 macOS default (admin prompt)">
+          Apply 18944 MB
+        </button>
+        <button id="free-memory" class="ghost" title="Stop app-managed services and unload the router model to free RAM (external servers untouched)">
+          Free memory
+        </button>
+        <button id="server-optimise" class="ghost" title="Watchdog-guided optimise: unload router model / stop managed duplicates when memory pressure or parallel heavy usage is high (external servers only advised, never touched)">
+          Server optimise
+        </button>
+        <button id="open-big" class="ghost" title="Open the full-size app window (1280×860, two-column layout)">
+          Big window
+        </button>
+        <button id="palette-btn" class="ghost" title="Command palette (⌘K): navigate screens, copy gateway URL, free memory…">⌘K</button>
+        <button id="appearance-toggle" class="ghost" title="Toggle dark / light appearance" aria-label="Toggle dark / light appearance">
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1Zm0 1.5v11a5.5 5.5 0 0 1 0-11Z"/></svg>
+        </button>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Control plane screens">
+        <button role="tab" class="tab active" data-screen="overview" aria-selected="true" title="Overview (⌘1)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 1a7 7 0 1 0 7 7h-2a5 5 0 1 1-5-5V1Zm1.5 0v5H14a6 6 0 0 0-4.5-5Z"/></svg>
+          Overview
+        </button>
+        <button role="tab" class="tab" data-screen="servers" aria-selected="false" title="Servers (⌘2)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M2 2h12v4H2V2Zm0 6h12v4H2V8Zm3-4.5v1h1.5v-1H5Zm0 6v1h1.5v-1H5Z"/></svg>
+          Servers
+        </button>
+        <button role="tab" class="tab" data-screen="models" aria-selected="false" title="Models (⌘3)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 1l6 3.5v7L8 15l-6-3.5v-7L8 1Zm0 2.3L4 5.6v4.8L8 12.7l4-2.3V5.6L8 3.3Z"/></svg>
+          Models
+        </button>
+        <button role="tab" class="tab" data-screen="performance" aria-selected="false" title="Performance (⌘4)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M1 13h14v1.5H1V13Zm2-2V7h2v4H3Zm3.5 0V3h2v8h-2Zm3.5 0V5.5h2V11h-2Z"/></svg>
+          Performance
+        </button>
+        <button role="tab" class="tab" data-screen="agents" aria-selected="false" title="Agents (⌘5)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M5 2a3 3 0 0 1 6 0v1h2v3h-2v1a3 3 0 0 1-6 0V6H3V3h2V2Zm1.5 1v3a1.5 1.5 0 0 0 3 0V3h-3ZM2 9h5v1.5H3.5V14H8v-2h1.5v2H14V9h-5v1.5h3.5V14h-9V9H2Z"/></svg>
+          Agents
+        </button>
+        <button role="tab" class="tab" data-screen="activity" aria-selected="false" title="Activity (⌘6)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M1 8h3l2-5 3 10 2-5h4v1.5h-3.1l-2.9 7.2-3-10L4.9 9.5H1V8Z"/></svg>
+          Activity
+        </button>
+        <button role="tab" class="tab" data-screen="assistant" aria-selected="false" title="AI Assistant (⌘7)">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M8 1a5 5 0 0 1 5 5v3.2l1.8 3.3a.6.6 0 0 1-.5.9H10.4a2.5 2.5 0 0 1-4.8 0H1.7a.6.6 0 0 1-.5-.9L3 9.2V6a5 5 0 0 1 5-5Zm0 1.5A3.5 3.5 0 0 0 4.5 6v3.4l-1.2 2.2h9.4L11.5 9.4V6A3.5 3.5 0 0 0 8 2.5ZM7 14a1 1 0 0 0 2 0H7Z"/></svg>
+          AI Assistant
+        </button>
+        <span class="tab-spacer"></span>
+        <button id="tab-settings" class="tab tab-icon" title="Settings (⌘,)" aria-label="Settings">
+          <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path fill="currentColor" d="M6.6 1h2.8l.4 2c.4.1.8.3 1.1.5l1.9-.9 1.4 2.4-1.5 1.4v.8l1.5 1.4-1.4 2.4-1.9-.9c-.3.2-.7.4-1.1.5l-.4 2H6.6l-.4-2c-.4-.1-.8-.3-1.1-.5l-1.9.9L1.8 9.6l1.5-1.4v-.8L1.8 6l1.4-2.4 1.9.9c.3-.2.7-.4 1.1-.5l.4-2ZM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/></svg>
+        </button>
+      </nav>
+
+      <main id="screens">
+        <section class="screen active" id="screen-overview" role="tabpanel" aria-label="Overview">
+          <section class="card">
+            <h2>System overview <small>gateway · resources · incidents</small></h2>
+            <div id="overview-body" class="dim">Loading…</div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-servers" role="tabpanel" aria-label="Servers">
+          <section class="card">
+            <h2>Servers <small>managed lifecycle</small></h2>
+            <div id="agent-servers"></div>
+          </section>
+          <section class="card">
+            <h2>All local servers <small>config/services.json</small></h2>
+            <div id="services"><div class="dim">Loading…</div></div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-models" role="tabpanel" aria-label="Models">
+          <section class="card">
+            <h2>Models <small>logical · by instance</small></h2>
+            <div id="models"><div class="dim">No server on :8080</div></div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-agents" role="tabpanel" aria-label="Agents">
+          <section class="card">
+            <h2>AI agent hub <small>universal endpoint</small></h2>
+            <div class="row">
+              <span class="endpoint" title="Permanent Universal Agent Gateway (OpenAI-compatible) — providers behind it can change freely">http://127.0.0.1:8090/v1</span>
+              <button class="ghost copy-btn" data-copy="http://127.0.0.1:8090/v1">Copy</button>
+            </div>
+            <div class="dim" style="font-size:11.5px">Permanent gateway — agents keep this URL when providers/models change. :8080/:11434 are internal upstreams.</div>
+            <div id="hub-clients"><div class="dim">Detecting agents…</div></div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-performance" role="tabpanel" aria-label="Performance">
+          <section class="card">
+            <h2>Performance &amp; Optimizer <small>profile · residency · recommendations</small></h2>
+            <div id="perf-summary" class="dim" style="font-size:11.5px">Loading telemetry…</div>
+            <div class="row" id="perf-profiles" role="group" aria-label="Optimizer profile"></div>
+            <div class="dim" style="font-size:11px">Profile selection changes policy only — it never restarts services or rewrites provider configs.</div>
+            <div id="perf-residency" style="margin-top:8px"></div>
+            <div id="perf-recs" style="margin-top:8px"></div>
+            <div id="perf-plan"></div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-activity" role="tabpanel" aria-label="Activity">
+          <section class="card card-tasks">
+            <h2>Tasks <small>agent jobs · schema-controlled</small></h2>
+            <div class="task-form">
+              <div class="row">
+                <select id="task-agent" title="Originating agent" aria-label="Originating agent">
+                  <option>local-server UI</option>
+                  <option>Qoder</option>
+                  <option>OpenCode</option>
+                  <option>Shams AI</option>
+                  <option>Ollama</option>
+                </select>
+                <select id="task-target" title="Target server + model" aria-label="Target server and model">
+                  <option value="llama-router:bonsai-27b">Router · bonsai-27b</option>
+                  <option value="llama-router:bonsai-2b">Router · bonsai-2b (fast)</option>
+                  <option value="llama-router:qwen4-35b">Router · qwen4-35b</option>
+                  <option value="ollama:deepseek-r1:8b">Ollama · deepseek-r1:8b</option>
+                </select>
+              </div>
+              <textarea id="task-prompt" rows="2" aria-label="Task prompt" placeholder="Prompt for a local model task… (schema accepts 1–8000 chars)"></textarea>
+              <div class="row">
+                <button id="task-run">Run task</button>
+                <button id="task-clear" class="ghost">Clear finished</button>
+              </div>
+            </div>
+            <div id="tasks"><div class="dim">No tasks yet</div></div>
+          </section>
+          <details id="logs-box">
+            <summary>Router log <small>(llama-router · guard/watchdog events)</small></summary>
+            <button id="log-copy-btn" class="ghost" title="Copy full router log (for diagnose / router optimisation)">Copy log</button>
+            <pre id="logs">—</pre>
+          </details>
+        </section>
+
+        <section class="screen" id="screen-assistant" role="tabpanel" aria-label="AI Assistant">
+          <section class="card card-repo">
+            <h2>AI assistant <small>repo-aware debug · fix hints · help</small></h2>
+            <div class="task-form">
+              <div class="row">
+                <select id="repo-select" title="Known repository (config/repos.json)" aria-label="Repository">
+                  <option value="">Loading repos…</option>
+                </select>
+              </div>
+              <div class="row">
+                <button id="repo-snapshot-btn" class="ghost">Snapshot</button>
+                <button id="repo-debug-btn" class="ghost">Debug</button>
+                <button id="repo-apply-fix" class="ghost" title="Apply the safe machine fix (Server optimise: unload router model / stop app-controllable services when pressure or parallel heavy usage is high; external servers untouched)">Apply fix</button>
+                <button id="repo-copy-btn" class="ghost" title="Copy snapshot/debug output (incl. fix hints) for diagnose / bug fix">Copy output</button>
+              </div>
+              <textarea id="repo-ask" rows="2" aria-label="Repo agent question" placeholder="Ask the inbuilt repo agent — it sees branch, dirty files and related server ports…"></textarea>
+              <div class="row">
+                <select id="repo-target" title="Model answering as Repo agent" aria-label="Repo agent model">
+                  <option value="llama-router:bonsai-27b">Router · bonsai-27b</option>
+                  <option value="llama-router:bonsai-2b">Router · bonsai-2b (fast)</option>
+                  <option value="llama-router:qwen4-35b">Router · qwen4-35b</option>
+                  <option value="ollama:deepseek-r1:8b">Ollama · deepseek-r1:8b</option>
+                </select>
+                <button id="repo-ask-btn">Ask repo agent</button>
+              </div>
+              <pre id="repo-out">Run Snapshot or Debug for the selected repo.</pre>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Collective intelligence <small>capability of the assistant · one task, many local models</small></h2>
+            <div class="dim" style="font-size:11.5px">No fixed roles: <b>local-auto</b> picks one verified pool member from measured outcomes; <b>local-collective</b> runs an admission-gated sequential collaboration (analyze → synthesize, unload+verify between heavy stages). Parallel collaboration is refused on 24 GB by policy.</div>
+            <div id="collective-body" class="dim" style="margin-top:8px">Loading pool…</div>
+          </section>
+        </section>
+
+        <section class="screen" id="screen-settings" role="tabpanel" aria-label="Settings">
+          <section class="card">
+            <h2>Appearance <small>dark · light · follow macOS</small></h2>
+            <div class="row" role="group" aria-label="Appearance mode">
+              <button class="ghost appearance-mode" data-mode="system" aria-pressed="false">System</button>
+              <button class="ghost appearance-mode" data-mode="dark" aria-pressed="false">Dark</button>
+              <button class="ghost appearance-mode" data-mode="light" aria-pressed="false">Light</button>
+            </div>
+            <div id="appearance-status" class="dim" style="margin-top:6px;font-size:11.5px">…</div>
+          </section>
+          <section class="card">
+            <h2>Ollama runtime <small>LaunchAgent · 8192 ctx</small></h2>
+            <div class="row" role="group" aria-label="Ollama runtime status">
+              <span id="ollama-status" class="dim">…</span>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button id="ollama-start" class="ghost" disabled>Start</button>
+              <button id="ollama-stop" class="ghost" disabled>Stop</button>
+              <button id="ollama-restart" class="ghost" disabled>Restart</button>
+            </div>
+            <div id="ollama-model-inventory" class="dim" style="margin-top:8px">Loading…</div>
+            <div id="ollama-warn" class="dim" style="margin-top:8px;color:#ff9f0a"></div>
+          </section>
+          <section class="card">
+            <h2>Backend API <small>RBAC · dashboard</small></h2>
+            <div class="row">
+              <span id="api-status">…</span>
+              <span>
+                <button id="api-toggle" class="ghost">Start API</button>
+                <button id="api-dash" class="ghost copy-btn" data-copy="http://127.0.0.1:8090/">Copy dashboard URL</button>
+              </span>
+            </div>
+          </section>
+          <section class="card">
+            <h2>Machine <small>wired limit · environment</small></h2>
+            <div id="settings-body" class="dim">…</div>
+          </section>
+        </section>
+      </main>
+
+      <footer id="meta" class="dim" title=""></footer>
+    </div>
+
+    <div id="palette" hidden role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="palette-box">
+        <input id="palette-input" type="text" placeholder="Type a command… (screens, copy gateway, free memory…)" aria-label="Command palette input" autocomplete="off" />
+        <div id="palette-list" role="listbox" aria-label="Matching commands"></div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

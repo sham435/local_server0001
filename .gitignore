@@ -1,0 +1,25 @@
+node_modules
+*.bak-*
+dist/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+
+# Local models and external checkouts (multi-GB, not source)
+models/
+bonsai227b/
+llama.cpp-src/
+*.gguf
+*.bin
+
+# Agent session transcripts (large, may contain pasted secrets)
+session-*.md
+
+# Local agent memory / model selection
+.opencode-memory.json
+.opencode-model.json
+
+# Env and logs
+.env
+.env.*
+*.log

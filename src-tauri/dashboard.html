@@ -1,0 +1,601 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Local Server Management Studio · Models Dashboard</title>
+<style>
+  :root { --bg:#101012; --card:#1c1c1f; --line:#2c2c30; --txt:#f5f5f7; --dim:#98989f; --blue:#0a84ff; --green:#32d74b; --amber:#ff9f0a; --red:#ff453a; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif; font-size:14px; }
+  header { display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:16px 22px; border-bottom:1px solid var(--line); position:sticky; top:0; background:rgba(16,16,18,.92); backdrop-filter:blur(12px); z-index:2; }
+  h1 { font-size:18px; margin:0; } h1 small { color:var(--dim); font-weight:400; font-size:12px; }
+  main { max-width:1240px; margin:0 auto; padding:18px 22px 40px; display:grid; gap:16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--dim); margin:0 0 12px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  button, input, select { background:#2c2c30; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:6px 11px; font-size:13px; }
+  button { cursor:pointer; min-height:40px; transition:background-color .2s ease; } button:hover { background:#3a3a3e; } button.active { background:var(--blue); border-color:var(--blue); }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid var(--blue); outline-offset:1px; }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
+  input[type=token], input[type=datetime-local] { min-width:0; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; }
+  .kpi b { display:block; font-size:24px; margin-top:4px; } .kpi span { color:var(--dim); font-size:12px; }
+  .grid-models { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:12px; }
+  .model b { font-size:15px; } .model .meta { color:var(--dim); font-size:12px; margin-top:4px; word-break:break-word; }
+  .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#636366; margin-right:6px; }
+  .dot.on { background:var(--green); } .dot.warn { background:var(--amber); }
+  .dot.bad { background:var(--red); }
+  .tag { font-size:10px; color:var(--dim); border:1px solid var(--line); border-radius:5px; padding:1px 6px; margin-left:6px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; } th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--dim); font-weight:500; font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  canvas { width:100%; height:190px; display:block; }
+  .hint { display:flex; gap:9px; padding:8px 0; border-bottom:1px solid var(--line); } .hint:last-child{border-bottom:none}
+  .hint .hicon { color:var(--amber); } .hint.ok .hicon { color:var(--green); }
+  .dim { color:var(--dim); } .mono { font-family:ui-monospace,Menlo,monospace; font-size:12px; }
+  .split { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:900px){ .split{grid-template-columns:1fr} }
+  .mem-bar { height:6px; background:#2c2c30; border-radius:3px; margin-top:8px; overflow:hidden; }
+  .mem-bar i { display:block; height:100%; background:#0a84ff; }
+  .manage-panel { margin-top:10px; border-top:1px solid var(--line); padding-top:10px; display:flex; flex-direction:column; gap:7px; font-size:12.5px; }
+  .manage-panel[hidden] { display:none; }
+  .manage-opt { display:flex; gap:7px; align-items:flex-start; cursor:pointer; color:var(--dim); }
+  .manage-opt input { margin-top:2px; accent-color:var(--blue); }
+  #dash-logs { background:#111113; border:1px solid var(--line); border-radius:9px; padding:10px; max-height:240px; overflow:auto; font-size:11.5px; line-height:1.5; white-space:pre-wrap; user-select:text; margin:10px 0 0; }
+  .wd-alert { border:1px solid rgba(255,159,10,.55); background:rgba(255,159,10,.12); border-radius:9px; padding:8px 11px; margin-top:8px; user-select:text; }
+  .wd-alert.critical { border-color:rgba(255,69,58,.65); background:rgba(255,69,58,.12); }
+  #err { color:var(--red); white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Local Server Management Studio <small>models dashboard · activity, hints &amp; tasks — backend API with RBAC</small></h1>
+  <div class="row">
+    <input id="token" type="password" aria-label="API token" placeholder="API token (if RBAC enabled)" size="26" />
+    <span id="conn" class="tag">…</span>
+  </div>
+</header>
+<main>
+  <div class="mono dim">Universal Agent Gateway: http://127.0.0.1:8090/v1 · Management API: /api/v1 · Agents keep the gateway URL when providers change</div>
+  <div id="err"></div>
+
+  <section class="card">
+    <h2>Activity</h2>
+    <div class="row" style="margin-bottom:12px">
+      <button data-preset="86400">Past 24H</button>
+      <button data-preset="604800">Past 7D</button>
+      <button data-preset="2592000" class="active">Past 30D</button>
+      <input id="from" type="datetime-local" />
+      <input id="to" type="datetime-local" />
+      <button id="apply-range">Apply</button>
+      <span class="dim mono" id="range-label"></span>
+    </div>
+    <div class="kpis">
+      <div class="kpi card" style="padding:12px"><span>Tasks</span><b id="k-tasks">–</b></div>
+      <div class="kpi card" style="padding:12px"><span>Completed</span><b id="k-done">–</b></div>
+      <div class="kpi card" style="padding:12px"><span>Failed</span><b id="k-fail">–</b></div>
+      <div class="kpi card" style="padding:12px"><span>Prompt chars</span><b id="k-prompt">–</b></div>
+      <div class="kpi card" style="padding:12px"><span>Result chars</span><b id="k-result">–</b></div>
+      <div class="kpi card" style="padding:12px"><span>Models used</span><b id="k-models">–</b></div>
+    </div>
+    <div class="split" style="margin-top:14px">
+      <div><div class="dim" style="margin-bottom:6px">Tasks per bucket</div><canvas id="ch-tasks" role="img" aria-label="Bar chart of task count per time bucket"></canvas><div class="dim" style="font-size:11px;margin-top:2px"><span style="color:#0a84ff">■</span> Tasks (count per bucket)</div></div>
+      <div><div class="dim" style="margin-bottom:6px">Result chars per bucket (output volume)</div><canvas id="ch-result" role="img" aria-label="Line chart of result characters per time bucket"></canvas><div class="dim" style="font-size:11px;margin-top:2px"><span style="color:#32d74b">━</span> Result chars per bucket</div></div>
+    </div>
+    <div style="overflow-x:auto;margin-top:10px">
+      <table id="per-model"><thead><tr><th>Model</th><th>Service</th><th class="num">Tasks</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Prompt chars</th><th class="num">Result chars</th><th>Last used</th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Agent servers <small>managed lifecycle · Stop/Restart</small></h2>
+    <div class="grid-models" id="agent-cards"><div class="dim">Loading agent servers…</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Models &amp; services</h2>
+    <div class="grid-models" id="models"></div>
+  </section>
+
+  <section class="card">
+    <h2>Resource usage <small>live · per-process subtree · refreshes 5s</small></h2>
+    <div id="res-system" class="dim">Loading system resources…</div>
+    <div id="res-warnings"></div>
+    <div id="optimizer-row" class="dim" style="margin-top:6px"></div>
+    <div id="watchdog-alerts"></div>
+    <div class="row" style="margin-top:10px">
+      <button id="optimise-btn" title="Watchdog-guided: unload router model / stop managed duplicates when pressure or parallel heavy usage is high (admin token required if RBAC on)">Server optimise</button>
+      <button id="wd-dismiss-btn" title="Clear watchdog alerts (they also auto-expire after 10 minutes)">Dismiss alerts</button>
+      <span id="optimise-result" class="dim"></span>
+    </div>
+    <div style="overflow-x:auto;margin-top:10px">
+      <table id="resources-table"><thead><tr><th>Service</th><th class="num">PID</th><th class="num">CPU %</th><th class="num">Footprint MB</th><th class="num">RSS MB</th><th style="min-width:140px">Footprint (of 24 GB)</th><th>Status</th></tr></thead><tbody></tbody></table>
+    </div>
+    <p class="dim" style="margin:10px 0 0">CPU/RSS are summed over each service's process subtree (e.g. Ollama + its model runner). macOS exposes no per-process GPU accounting via public APIs, so GPU is represented by the wired limit + loaded-model status. Router usage is attributed to its loaded model.</p>
+  </section>
+
+  <section class="card">
+    <h2>Router log <small>llama-router · guard/watchdog events</small></h2>
+    <div class="row">
+      <button id="dash-log-copy-btn" title="Copy full router log (for diagnose / router optimisation)">Copy log</button>
+      <button id="dash-log-refresh-btn" class="ghost">Refresh</button>
+      <span class="dim" id="dash-log-count"></span>
+    </div>
+    <pre id="dash-logs">Loading log…</pre>
+  </section>
+
+  <section class="card">
+    <h2>User hints</h2>
+    <div id="hints"><div class="dim">Loading hints…</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Recent tasks</h2>
+    <div style="overflow-x:auto">
+      <table id="tasks"><thead><tr><th>ID</th><th>Agent</th><th>Model</th><th>Status</th><th>Prompt</th><th class="num">Result chars</th><th>Created</th><th>Copy</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div id="ops-list" class="dim" style="margin-top:10px"></div>
+    <p class="dim" style="margin:10px 0 0">Submit tasks from the window Tasks panel (or POST /api/tasks with an operator token). Viewer role sees metadata only.</p>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenInput = $("token");
+tokenInput.value = localStorage.getItem("ls_token") || "";
+tokenInput.addEventListener("change", () => { localStorage.setItem("ls_token", tokenInput.value.trim()); loadAll(); });
+
+function headers() {
+  const t = tokenInput.value.trim();
+  return t ? { Authorization: "Bearer " + t } : {};
+}
+async function api(path, opts = {}) {
+  const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...headers(), ...(opts.headers || {}) } });
+  const txt = await res.text();
+  let data; try { data = JSON.parse(txt); } catch { data = { raw: txt }; }
+  if (!res.ok) throw new Error(path + " -> HTTP " + res.status + ": " + (data.error || txt.slice(0, 200)));
+  return data;
+}
+const fmtTime = (s) => s ? new Date(s * 1000).toLocaleString() : "—";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function drawBars(canvas, values, color) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1, ...values);
+  const bw = values.length ? w / values.length : w;
+  ctx.fillStyle = color;
+  values.forEach((v, i) => {
+    const bh = (v / max) * (h - 22);
+    ctx.fillRect(i * bw + 1, h - 14 - bh, Math.max(1, bw - 3), bh);
+  });
+  ctx.fillStyle = "#98989f"; ctx.font = "11px sans-serif";
+  ctx.fillText("max " + max + " tasks", 2, 12);
+  ctx.fillText(values.length + " buckets", w - 82, h - 2);
+}
+function drawLine(canvas, values, color) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d"); ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  const max = Math.max(1, ...values);
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath();
+  values.forEach((v, i) => {
+    const x = values.length < 2 ? 0 : (i / (values.length - 1)) * (w - 8) + 4;
+    const y = h - 16 - (v / max) * (h - 32);
+    i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.fillStyle = "#98989f"; ctx.font = "11px sans-serif"; ctx.fillText("max " + max + " chars", 2, 12);
+}
+
+let rangeSecs = 2592000;
+async function loadActivity() {
+  const now = Math.floor(Date.now() / 1000);
+  let from = parseInt($("from").value ? new Date($("from").value).getTime() / 1000 : now - rangeSecs);
+  let to = parseInt($("to").value ? new Date($("to").value).getTime() / 1000 : now);
+  if (!Number.isFinite(from)) from = now - rangeSecs;
+  if (!Number.isFinite(to) || to <= from) to = now;
+  $("range-label").textContent = new Date(from * 1000).toLocaleDateString() + " → " + new Date(to * 1000).toLocaleDateString();
+  const a = await api(`/api/activity?from=${from}&to=${to}`);
+  $("k-tasks").textContent = a.totals.tasks;
+  $("k-done").textContent = a.totals.completed;
+  $("k-fail").textContent = a.totals.failed;
+  $("k-prompt").textContent = a.totals.prompt_chars;
+  $("k-result").textContent = a.totals.result_chars;
+  $("k-models").textContent = a.per_model.length;
+  drawBars($("ch-tasks"), a.buckets.map((b) => b.tasks), "#0a84ff");
+  drawLine($("ch-result"), a.buckets.map((b) => b.result_chars), "#32d74b");
+  const tb = document.querySelector("#per-model tbody");
+  tb.innerHTML = a.per_model.map((m) =>
+    `<tr><td>${esc(m.model)}</td><td class="dim">${esc(m.service)}</td><td class="num">${m.tasks}</td><td class="num">${m.completed}</td><td class="num">${m.failed}</td><td class="num">${m.prompt_chars}</td><td class="num">${m.result_chars}</td><td class="dim">${fmtTime(m.last_at)}</td></tr>`
+  ).join("") || `<tr><td colspan="8" class="dim">No tasks in range — submit one from the popover Tasks panel.</td></tr>`;
+  return a;
+}
+
+async function loadModels() {
+  const d = await api("/api/models");
+  const grid = $("models");
+  const cards = [];
+  for (const m of d.router_models || []) {
+    cards.push(`<div class="card model"><span class="dot ${m.status === "loaded" ? "on" : ""}"></span><b>${esc(m.id)}</b><span class="tag">router</span>
+      <div class="meta">${esc(m.description || "")}<br>ctx ${m.ctx || "?"} · status ${esc(m.status || "?")}${m.pid ? `<br>CPU ${m.cpu_percent}% · footprint ${Math.round(m.mem_mb)} MB · RSS ${Math.round(m.rss_mb ?? m.mem_mb)} MB<div class="mem-bar"><i style="width:${Math.min(100, (m.mem_mb / 24576) * 100)}%"></i></div>` : ""}</div></div>`);
+  }
+  for (const s of d.services || []) {
+    cards.push(`<div class="card model"><span class="dot ${s.online ? "on" : ""}"></span><b>${esc(s.name)}</b><span class="tag">${esc(s.control)}</span>${s.managed ? '<span class="tag">managed</span>' : ""}
+      <div class="meta">:${s.port} · ${esc(s.id)}<br>${esc(s.description || "")}${s.pid ? `<br>CPU ${s.cpu_percent}% · footprint ${Math.round(s.mem_mb)} MB · RSS ${Math.round(s.rss_mb ?? s.mem_mb)} MB<div class="mem-bar"><i style="width:${Math.min(100, (s.mem_mb / 24576) * 100)}%"></i></div>` : ""}</div></div>`);
+  }
+  grid.innerHTML = cards.join("") || `<div class="dim">No models reported</div>`;
+  return d;
+}
+
+function renderHints(modelsData, activity) {
+  const hints = [];
+  const push = (ok, text) => hints.push({ ok, text });
+  if (modelsData.wired_mb !== "18944") push(false, `Metal wired limit is ${modelsData.wired_mb} MB, target 18944 — use “Apply 18944 MB” in the popover (once per reboot) before heavy Qwen4/Bonsai work.`);
+  else push(true, "Metal wired limit 18944 MB is active.");
+  const router = (modelsData.router_models || []);
+  const anyLoaded = router.some((m) => m.status === "loaded");
+  const routerSvc = (modelsData.services || []).find((s) => s.id === "llama-router");
+  const standalone27 = (modelsData.services || []).find((s) => s.id === "bonsai-27b-standalone");
+  if (standalone27 && standalone27.online && !(routerSvc && routerSvc.online)) push(true, "Bonsai 27B standalone is serving on :8080 (direct clients keep working). The router (:8083) is off — Start it for model switching; keep one heavy model resident on 24 GB.");
+  if (anyLoaded) push(true, "Router has a model loaded — gateway agents on :8090/v1 are being served now.");
+  for (const s of modelsData.services || []) {
+    if ((s.control === "spawn" || s.control === "brew") && !s.online) push(false, `${s.name} (:${s.port}) is offline — start it from “All local servers” in the popover.`);
+  }
+  if (activity.totals.tasks === 0) push(false, "No tasks recorded in this range yet — run one from the popover Tasks panel (or POST /api/tasks with an operator token) and this dashboard will start filling in.");
+  if (activity.totals.failed > 0) push(false, `${activity.totals.failed} task(s) failed in range — open the popover task details / router log for the error text.`);
+  const heavy = (modelsData.services || []).filter((s) => s.online && (s.mem_mb || 0) > 6000);
+  if (heavy.length > 1) push(false, `${heavy.length} heavy services are resident (${heavy.map((s) => s.name).join(", ")}) — on 24 GB prefer the router (--models-max 1) so only one model stays loaded.`);
+  const sys = modelsData.system;
+  if (sys && sys.free_mem_mb < 2048) push(false, `Available RAM critically low (${sys.free_mem_mb} MB, pressure ${sys.pressure}) — use Free memory in the popover (stops managed services + unloads the router model) before loading more models, to avoid swap thrash.`);
+  else if (sys && sys.free_mem_mb < 4096) push(false, `Available RAM low (${sys.free_mem_mb} MB, pressure ${sys.pressure}) — unload the current router model before loading another; the memory guard will refuse loads that don't fit.`);
+  if (!hints.length) push(true, "All local servers look healthy.");
+  $("hints").innerHTML = hints.map((h) => `<div class="hint ${h.ok ? "ok" : ""}"><span class="hicon">${h.ok ? "✓" : "⚠"}</span><span>${esc(h.text)}</span></div>`).join("");
+}
+
+async function loadTasks() {
+  const d = await api("/api/tasks?limit=25");
+  const tb = document.querySelector("#tasks tbody");
+  const shownTasks = d.tasks || [];
+  tb.innerHTML = shownTasks.map((t, i) =>
+    `<tr><td class="mono">${esc(t.id)}</td><td>${esc(t.agent)}</td><td>${esc(t.model)}</td><td><span class="tag">${esc(t.status)}</span></td><td class="dim">${esc((t.prompt || "(redacted for viewer)").slice(0, 70))}</td><td class="num">${(t.result || "").length}</td><td class="dim">${fmtTime(t.created_at)}</td><td><button class="copy-task" data-i="${i}" title="Copy task details for diagnose / bug fix">Copy</button></td></tr>`
+  ).join("") || `<tr><td colspan="8" class="dim">No tasks yet</td></tr>`;
+  document.querySelectorAll(".copy-task").forEach((btn) => {
+    btn.onclick = async () => {
+      const t = shownTasks[+btn.dataset.i];
+      const text =
+        `Task ${t.id}\nAgent: ${t.agent} -> ${t.service}/${t.model}\nStatus: ${t.status}\nCreated: ${new Date(t.created_at * 1000).toISOString()}${t.started_at ? `\nStarted: ${new Date(t.started_at * 1000).toISOString()}` : ""}${t.finished_at ? `\nFinished: ${new Date(t.finished_at * 1000).toISOString()}` : ""}\n\nPrompt:\n${t.prompt}${t.result ? `\n\nResult:\n${t.result}` : ""}${t.error ? `\n\nError:\n${t.error}` : ""}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "Copied ✓";
+        setTimeout(() => (btn.textContent = "Copy"), 1200);
+      } catch (e) { /* clipboard unavailable */ }
+    };
+  });
+}
+
+async function loadResources() {
+  try {
+    const d = await api("/api/resources");
+    const sys = d.system || {};
+    $("res-system").textContent =
+      `RAM used ${sys.used_mem_mb} / ${sys.total_mem_mb} MB · available ${sys.free_mem_mb} MB (${sys.pressure}) · Metal wired limit ${sys.wired_limit_mb} MB` +
+      (sys.wired_ok ? " (18944 active)" : " (target 18944)") +
+      ` · compressed ${sys.compressed_mb ?? 0} MB · swap ${sys.swap_used_mb ?? 0} MB (in ${(sys.swap_in_per_sec ?? 0).toFixed(0)}/s · out ${(sys.swap_out_per_sec ?? 0).toFixed(0)}/s)` +
+      ` · ${new Date(d.generated_at * 1000).toLocaleTimeString()}`;
+    const warnEl = document.getElementById("res-warnings");
+    if (warnEl) {
+      const ws = d.warnings || [];
+      warnEl.innerHTML = ws.length
+        ? ws.map((w) => `<div class="hint"><span class="hicon">⚠</span><span>${esc(w)}</span></div>`).join("")
+        : "";
+    }
+    const rows = [...(d.resources || [])].sort((a, b) => b.mem_mb - a.mem_mb);
+    document.querySelector("#resources-table tbody").innerHTML = rows.map((r) =>
+      `<tr><td>${esc(r.name)} <span class="dim">:${r.port}</span></td><td class="num mono">${r.pid ?? "—"}</td><td class="num">${r.online ? r.cpu_percent.toFixed(1) : "—"}</td><td class="num">${r.online ? Math.round(r.mem_mb) : "—"}</td><td class="num">${r.online ? Math.round(r.rss_mb ?? r.mem_mb) : "—"}</td><td><div class="mem-bar" style="margin-top:0"><i style="width:${Math.min(100, (r.mem_mb / 24576) * 100)}%"></i></div></td><td><span class="tag">${r.online ? (r.managed ? "managed" : "online") : "offline"}</span></td></tr>`
+    ).join("") || `<tr><td colspan="7" class="dim">No resource data</td></tr>`;
+    const alerts = (d.watchdog_alerts || []).filter((a) => a.at * 1000 >= Date.now() - 600000);
+    const shown = alerts.slice(-3).reverse();
+    $("watchdog-alerts").innerHTML = shown.map((a, i) =>
+      `<div class="wd-alert ${a.level === "critical" ? "critical" : ""}">⚠ <b>${esc(a.code)}</b> — ${esc(a.message)}<br><span class="dim">${esc(a.action)} · ${new Date(a.at * 1000).toLocaleTimeString()}</span> <button class="copy-alert" data-i="${i}" style="margin-left:8px">Copy</button></div>`
+    ).join("");
+    document.querySelectorAll(".copy-alert").forEach((btn) => {
+      btn.onclick = async () => {
+        const a = shown[+btn.dataset.i];
+        try {
+          await navigator.clipboard.writeText(`[${a.code}] ${a.message}\nAction: ${a.action}`);
+          btn.textContent = "Copied ✓";
+          setTimeout(() => (btn.textContent = "Copy"), 1200);
+        } catch (e) { /* clipboard unavailable */ }
+      };
+    });
+  } catch (e) {
+    $("res-system").textContent = "Resources unavailable: " + String(e).slice(0, 120);
+  }
+}
+
+let lastDashLog = "";
+async function loadLogs() {
+  try {
+    const d = await api("/api/logs?id=llama-router");
+    lastDashLog = (d.lines || []).join("\n");
+    $("dash-logs").textContent = lastDashLog || "— (no log lines yet; guard warnings, duplicate suppressions and spawn events appear here)";
+    $("dash-log-count").textContent = `${(d.lines || []).length} lines`;
+    const pre = $("dash-logs");
+    pre.scrollTop = pre.scrollHeight;
+  } catch (e) {
+    $("dash-logs").textContent = "Log unavailable: " + String(e).slice(0, 160);
+  }
+}
+$("dash-log-copy-btn").onclick = async () => {
+  const btn = $("dash-log-copy-btn");
+  try {
+    await navigator.clipboard.writeText(lastDashLog || $("dash-logs").textContent || "");
+    btn.textContent = "Copied ✓";
+    setTimeout(() => (btn.textContent = "Copy log"), 1200);
+  } catch (e) { /* clipboard unavailable */ }
+};
+$("dash-log-refresh-btn").onclick = loadLogs;
+
+async function loadAgentServers() {
+  try {
+    const d = await api("/api/agent-servers");
+    const grid = $("agent-cards");
+    const servers = d.servers || [];
+    grid.innerHTML = servers.map((s) => {
+      const healthy = s.status === "running" && s.health === "healthy";
+      const dot = healthy ? "on" : s.health === "degraded" ? "warn" : s.status === "failed" || s.health === "unhealthy" ? "bad" : s.status === "running" || s.status === "starting" || s.status === "stopping" ? "warn" : "";
+      const extRunning = !s.managed && s.status === "running";
+      const ownershipLabel = s.pid ? ({ supervised: "App-managed · supervised (Spawn)", recovered: "App-managed · recovered", launchagent: "LaunchAgent-managed", homebrew: "Homebrew-managed", app_orphaned: "App-launched · orphaned (not controllable)", external: "External", monitor: "Monitor-only" }[s.runtime_ownership] || s.ownership) : `Stopped · configured ${s.configured_manager || "?"}`;
+      const ownerOurs = ["supervised", "recovered", "launchagent", "homebrew"].includes(s.conflict_owner_ownership || "");
+      const orphaned = s.runtime_ownership === "app_orphaned";
+      return `<div class="card model">
+        <span class="dot ${dot}"></span><b>${esc(s.name)}</b><span class="tag">${esc(s.status.toUpperCase())} · ${esc(s.health.toUpperCase())}${s.status === "running" || s.status === "starting" ? " · " + esc((s.readiness || "").toUpperCase().replace("_", " ")) : ""}</span>
+        <div class="meta mono">API: ${esc(s.base_url)}</div>
+        <div class="meta">${s.pid ? `pid ${s.pid} · ${s.cpu_percent}% CPU · footprint ${Math.round(s.mem_mb)} MB · RSS ${Math.round(s.rss_mb || 0)} MB · ` : ""}${esc(ownershipLabel)}${s.pid ? ` · model ${esc(s.model_state || "?")}` : ""}${s.adoption === "pending" ? " · adoption pending" : ""}${s.endpoint_conflict ? `<br><span style="color:var(--red)">⚠ endpoint conflict: ${esc(s.endpoint_conflict)} — owner ${esc(s.conflict_owner_service_id || "?")} (pid ${s.conflict_owner_pid ?? "?"}, ${esc(s.conflict_owner_ownership || "?")})</span>` : ""}${s.last_error ? `<br><span style="color:var(--red)">last error: ${esc(s.last_error)}</span>` : ""}</div>
+        <div class="row" style="margin-top:10px">
+          <button class="agent-stop" data-id="${esc(s.id)}" ${s.capabilities.stop ? "" : "disabled"} title="${s.capabilities.stop ? "Stop (managed)" : extRunning ? "Running externally — this app does not control it" : "Not running"}">Stop Server</button>
+          <button class="agent-restart" data-id="${esc(s.id)}" ${s.capabilities.restart ? "" : "disabled"} title="${s.capabilities.restart ? (s.status === "stopped" ? "Start server" : "Restart (stop, wait, start, health-check)") : s.endpoint_conflict ? "Endpoint conflict: " + esc(s.endpoint_conflict) + " — owner " + esc(s.conflict_owner_service_id || "?") + " (pid " + (s.conflict_owner_pid ?? "?") + ", " + esc(s.conflict_owner_ownership || "?") + "); start disabled while it owns the port" : extRunning ? "Running externally — restart disabled" : "Not available"}">${s.status === "stopped" ? "Start" : "Restart"}</button>
+        </div>
+        ${(extRunning || s.endpoint_conflict) ? `<div class="manage-panel" ${s.adoption === "pending" ? "" : "hidden"} data-manage="${esc(s.id)}">
+          <div class="dim">${s.endpoint_conflict ? (ownerOurs ? `Endpoint conflict: ${esc(s.endpoint_conflict)} — owner verified as ${esc(s.conflict_owner_service_id)} (${esc(s.conflict_owner_ownership)}). Start here stays disabled while it owns the port; stop it from its own card to free the port.` : s.conflict_owner_ownership === "app_orphaned" ? `Endpoint conflict: ${esc(s.endpoint_conflict)}. The owner was launched by a previous app instance (provenance-verified) but is not currently controllable — Recover its manager from its card below, or stop it manually, then Start here.` : `Endpoint conflict: ${esc(s.endpoint_conflict)}. Start is disabled while another service owns this port — this app will not kill it. Once the owner stops, Start here applies; or choose External to keep monitoring only.`) : orphaned ? `Running as an app-launched orphan (pid ${s.pid}): provenance-verified, but this instance cannot signal it yet. Recover manager below to enable Stop/Restart — or stop it manually, then Start here.` : s.adoption === "pending" ? `Adoption pending — stop the external process (pid ${s.pid}) manually, then press Start here. This app will not kill it for you.` : `Running externally (pid ${s.pid}). Stop/Restart are disabled to protect your session. Set up a lifecycle manager:`}</div>
+          ${orphaned ? `<label class="manage-opt"><input type="radio" name="manage-${esc(s.id)}" value="recover" checked> Recover manager — provenance-verified pid from a previous app instance (enables Stop/Restart)</label>` : ""}
+          ${s.id === "ollama" ? `<label class="manage-opt"><input type="radio" name="manage-${esc(s.id)}" value="launchagent" checked> LaunchAgent-managed — dedicated LaunchAgent lifecycle adapter</label>` : `<label class="manage-opt"><input type="radio" name="manage-${esc(s.id)}" value="spawn" ${orphaned ? "" : "checked"}> App-managed (Spawn) — app starts &amp; supervises its own instance</label>
+          <label class="manage-opt"><input type="radio" name="manage-${esc(s.id)}" value="launchagent"> LaunchAgent-managed — dedicated LaunchAgent lifecycle adapter</label>`}
+          <label class="manage-opt"><input type="radio" name="manage-${esc(s.id)}" value="external"> External — monitor only, never signal this process</label>
+          <div><button class="agent-adopt" data-id="${esc(s.id)}">${orphaned ? "Recover / Adopt" : "Adopt"}</button> <button class="adopt-copy" data-id="${esc(s.id)}">Copy message</button> <span class="dim adopt-msg"></span></div>
+        </div>
+        <button class="agent-manage" data-id="${esc(s.id)}" style="margin-top:8px">Manage Server</button>` : ""}</div>`;
+    }).join("") || `<div class="dim">No managed agent servers registered</div>`;
+    grid.querySelectorAll(".agent-stop").forEach((b) => (b.onclick = () => agentAction(b.dataset.id, "stop")));
+    grid.querySelectorAll(".agent-restart").forEach((b) => (b.onclick = () => agentAction(b.dataset.id, "restart")));
+    grid.querySelectorAll(".agent-manage").forEach((b) => (b.onclick = () => {
+      const p = grid.querySelector(`[data-manage="${b.dataset.id}"]`);
+      if (p) p.hidden = !p.hidden;
+    }));
+    grid.querySelectorAll(".adopt-copy").forEach((b) => (b.onclick = async () => {
+      const panel = grid.querySelector(`[data-manage="${b.dataset.id}"]`);
+      const text = `${panel?.querySelector(".dim")?.textContent || ""}\n${panel?.querySelector(".adopt-msg")?.textContent || ""}`;
+      try {
+        await navigator.clipboard.writeText(text);
+        b.textContent = "Copied ✓";
+        setTimeout(() => (b.textContent = "Copy message"), 1200);
+      } catch (e) { /* clipboard unavailable */ }
+    }));
+    grid.querySelectorAll(".agent-adopt").forEach((b) => (b.onclick = async () => {
+      const panel = grid.querySelector(`[data-manage="${b.dataset.id}"]`);
+      const mode = panel?.querySelector("input[type=radio]:checked")?.value || (b.dataset.id === "ollama" ? "launchagent" : "spawn");
+      const msg = panel?.querySelector(".adopt-msg");
+      try {
+        await api(`/api/agent-servers/${encodeURIComponent(b.dataset.id)}/adopt`, { method: "POST", body: JSON.stringify({ mode }) });
+        loadAll();
+      } catch (e) {
+        if (msg) msg.textContent = "⚠ " + String(e).replace(/^\d{3}:\s*/, "").slice(0, 180);
+      }
+    }));
+  } catch (e) {
+    $("agent-cards").innerHTML = `<div class="dim">Agent servers unavailable: ${esc(String(e).slice(0, 140))}</div>`;
+  }
+}
+async function agentAction(id, action) {
+  try {
+    await api(`/api/agent-servers/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+  } catch (e) {
+    $("err").textContent = String(e).slice(0, 200);
+  }
+  loadAll();
+}
+
+async function loadOptimizer() {
+  try {
+    const [d, recData, profData] = await Promise.all([
+      api("/api/v1/optimizer/residency"),
+      api("/api/v1/optimizer/recommendations"),
+      api("/api/v1/optimizer/profiles"),
+    ]);
+    const p = d.profile || {};
+    const a = d.admission || {};
+    const res = d.residency || [];
+    const loaded = res.filter((r) => r.state === "active" || r.state === "ready" || r.state === "idle");
+    const aColor = a.action === "deny" ? "var(--red, #ff453a)" : a.action === "warn" ? "var(--warn, #ff9f0a)" : "var(--ok, #30d158)";
+    const profileOpts = (profData.profiles || [])
+      .map((pr) => `<option value="${esc(pr.id)}" ${pr.id === p.id ? "selected" : ""}>${esc(pr.name)}</option>`)
+      .join("");
+    const recs = recData.recommendations || [];
+    const recHtml = recs.length
+      ? recs
+          .map((r) => {
+            const color = r.severity === "critical" ? "var(--red, #ff453a)" : r.severity === "warning" ? "var(--warn, #ff9f0a)" : "var(--ok, #30d158)";
+            const fixBtn = r.fix && r.fix.startsWith("plan:")
+              ? ` <button class="dash-plan-preview" data-scope="${esc(r.fix.slice(5))}">Preview fix</button>`
+              : r.fix === "user-sudo:wired-limit"
+                ? ` <button class="dash-copy" data-copy="sudo sysctl iogpu.wired_limit_mb=18944">Copy sudo command</button>`
+                : r.fix && r.fix.startsWith("manual:")
+                  ? ` <button class="dash-copy" data-copy="${esc((r.suggested_actions || []).join(" "))}">Copy instructions</button>`
+                  : "";
+            return `<div class="hint" style="border-left:3px solid ${color};margin:4px 0"><b>${esc(r.title)}</b> <span class="dim">(${esc(r.category)})</span>` +
+              `<div class="dim" style="font-size:11px">${(r.evidence || []).map(esc).join(" · ")}</div>` +
+              `<div style="font-size:11.5px">${(r.suggested_actions || []).map(esc).join(" ")}${fixBtn}</div>` +
+              `<button class="dash-dismiss" data-id="${esc(r.id)}" style="margin-top:2px">Dismiss</button></div>`;
+          })
+          .join("")
+      : `<div class="dim" style="font-size:11.5px">No recommendations — all checks pass.</div>`;
+    $("optimizer-row").innerHTML =
+      `<b>Optimizer</b> · profile <select id="dash-profile" aria-label="Optimizer profile">${profileOpts}</select>` +
+      ` <span class="dim">(selection changes policy only — never restarts services or rewrites configs)</span> · admission <b style="color:${aColor}">${esc((a.action || "?").toUpperCase())}</b> — ${esc(a.reason || "")}` +
+      `<br>residency: ${loaded.length ? loaded.map((r) => `${esc(r.model_id)} <span class="dim">${esc(r.state)}${r.pinned ? " · pinned" : ""}</span>`).join(" · ") : "none loaded"}` +
+      (d.last_eviction ? `<br>last eviction: ${esc(d.last_eviction)}` : "") +
+      `<div style="margin-top:6px"><b>Recommendations</b> (${recs.length})</div>${recHtml}`;
+    const sel = $("dash-profile");
+    if (sel) sel.onchange = async () => {
+      sel.disabled = true;
+      try {
+        await api("/api/v1/optimizer/profile", { method: "PUT", body: JSON.stringify({ id: sel.value }) });
+      } catch (e) {
+        $("err").textContent = String(e).slice(0, 160);
+      }
+      loadOptimizer();
+    };
+    $("optimizer-row").querySelectorAll(".dash-dismiss").forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api(`/api/v1/optimizer/recommendations/${encodeURIComponent(b.dataset.id)}/dismiss`, { method: "POST" });
+        } catch (e) {
+          $("err").textContent = String(e).slice(0, 160);
+        }
+        loadOptimizer();
+      };
+    });
+    $("optimizer-row").querySelectorAll(".dash-copy").forEach((b) => {
+      b.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(b.dataset.copy || "");
+          b.textContent = "Copied ✓";
+          setTimeout(() => (b.textContent = "Copy"), 1200);
+        } catch (e) { /* clipboard unavailable */ }
+      };
+    });
+    $("optimizer-row").querySelectorAll(".dash-plan-preview").forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          const plan = await api("/api/v1/optimizer/plan", { method: "POST", body: JSON.stringify({ scope: [b.dataset.scope] }) });
+          $("optimizer-row").insertAdjacentHTML(
+            "beforeend",
+            `<div class="hint" style="margin-top:4px"><b>Plan ${esc(plan.id)}</b> <span class="dim">(${esc(plan.status)})</span>` +
+              (plan.changes || []).map((c) => `<div class="mono" style="font-size:11px">${esc(c.setting)}: ${esc(c.current)} → ${esc(c.proposed)}${c.requires_restart ? " (restart)" : ""}</div>`).join("") +
+              `<div style="margin-top:4px"><button class="dash-plan-apply" data-id="${esc(plan.id)}">Apply (approve)</button> <button class="dash-plan-cancel" data-id="${esc(plan.id)}">Cancel</button></div></div>`,
+          );
+          bindPlanButtons();
+        } catch (e) {
+          $("err").textContent = String(e).slice(0, 200);
+        }
+      };
+    });
+    bindPlanButtons();
+  } catch (e) {
+    $("optimizer-row").innerHTML = "";
+  }
+}
+
+function bindPlanButtons() {
+  document.querySelectorAll(".dash-plan-apply").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const r = await api(`/api/v1/optimizer/plan/${encodeURIComponent(b.dataset.id)}/apply`, { method: "POST", body: JSON.stringify({ approve: true }) });
+        $("err").textContent = `plan applied: ${r.verify || r.status || ""}`;
+      } catch (e) {
+        $("err").textContent = String(e).slice(0, 240);
+      }
+      loadOptimizer();
+    };
+  });
+  document.querySelectorAll(".dash-plan-cancel").forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await api(`/api/v1/optimizer/plan/${encodeURIComponent(b.dataset.id)}/cancel`, { method: "POST" });
+      } catch (e) {
+        $("err").textContent = String(e).slice(0, 160);
+      }
+      loadOptimizer();
+    };
+  });
+}
+
+async function loadOperations() {
+  try {
+    const d = await api("/api/v1/operations");
+    const ops = (d.operations || []).slice(-5).reverse();
+    $("ops-list").innerHTML = ops.length
+      ? `<b>Recent operations</b><br>` + ops.map((o) => `${new Date(o.started_at * 1000).toLocaleTimeString()} · ${esc(o.kind)} ${esc(o.service_id)}${o.detail ? " (" + esc(o.detail) + ")" : ""} — ${esc(o.status)}${o.error ? " · " + esc(o.error.slice(0, 80)) : ""}`).join("<br>")
+      : "";
+  } catch (e) {
+    $("ops-list").innerHTML = "";
+  }
+}
+
+async function loadAll() {
+  $("err").textContent = "";
+  try {
+    const h = await api("/health");
+    $("conn").textContent = h.rbac === "enabled" ? "RBAC on" : "loopback dev mode";
+    $("conn").className = "tag";
+    const models = await loadModels();
+    await loadAgentServers();
+    await loadOperations();
+    await loadOptimizer();
+    const activity = await loadActivity();
+    renderHints(models, activity);
+    await loadTasks();
+    await loadResources();
+    await loadLogs();
+  } catch (e) {
+    $("err").textContent = String(e) + "\nHint: if RBAC is enabled, paste a token above (viewer=read, operator=+submit, admin=full).";
+    $("conn").textContent = "error";
+  }
+}
+
+document.querySelectorAll("[data-preset]").forEach((b) => {
+  b.onclick = () => {
+    document.querySelectorAll("[data-preset]").forEach((x) => x.classList.remove("active"));
+    b.classList.add("active");
+    rangeSecs = parseInt(b.dataset.preset);
+    $("from").value = ""; $("to").value = "";
+    loadAll();
+  };
+});
+$("apply-range").onclick = loadAll;
+$("wd-dismiss-btn").onclick = async () => {
+  try {
+    await api("/api/watchdog/dismiss", { method: "POST" });
+    $("watchdog-alerts").innerHTML = "";
+  } catch (e) {
+    $("res-system").textContent = "Dismiss failed: " + String(e).slice(0, 120);
+  }
+};
+$("optimise-btn").onclick = async () => {
+  $("optimise-result").textContent = "Optimising…";
+  try {
+    const r = await api("/api/server-optimise", { method: "POST" });
+    const detail = (r.steps && r.steps.length ? r.steps.join("; ") : (r.advice || []).join("; "));
+    $("optimise-result").textContent = `Freed ~${Math.round(r.freed_mb)} MB — ${detail}`;
+    loadAll();
+  } catch (e) {
+    $("optimise-result").textContent = String(e).slice(0, 160);
+  }
+};
+window.addEventListener("resize", () => loadAll());
+loadAll();
+setInterval(loadAll, 15000);
+setInterval(loadResources, 5000);
+setInterval(loadLogs, 5000);
+</script>
+</body>
+</html>
