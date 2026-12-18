@@ -155,32 +155,55 @@
         </section>
 
         <section class="screen" id="screen-assistant" role="tabpanel" aria-label="AI Assistant">
-          <section class="card card-repo">
-            <h2>AI assistant <small>repo-aware debug · fix hints · help</small></h2>
-            <div class="task-form">
-              <div class="row">
-                <select id="repo-select" title="Known repository (config/repos.json)" aria-label="Repository">
-                  <option value="">Loading repos…</option>
+          <section class="card card-assistant">
+            <h2>AI Assistant <small>repo-aware conversational companion</small></h2>
+            <!-- Conversation sidebar -->
+            <div class="assistant-sidebar" id="assistant-sidebar">
+              <div class="sidebar-header">
+                <span>Chats</span>
+              </div>
+              <div class="sidebar-chats" id="sidebar-chats">
+                <div class="chat-item active" data-chat-id="current">
+                  <span class="chat-name">Current conversation</span>
+                </div>
+              </div>
+              <div class="sidebar-footer">
+                <button class="ghost new-chat-btn">New conversation</button>
+              </div>
+            </div>
+            <!-- Main message area -->
+            <div class="assistant-messages" id="assistant-messages">
+              <div class="message bot-message">
+                <div class="avatar">🤖</div>
+                <div class="bubble">
+                  <p>Hello! I'm your repository-aware coding assistant. I can help you investigate errors, explain code, propose fixes, and more. Select a repository and model to get started.</p>
+                </div>
+              </div>
+            </div>
+            <!-- Repository and model toolbar -->
+            <div class="toolbar" id="assistant-toolbar">
+              <div class="toolbar-row">
+                <select id="assistant-repo-select" class="toolbar-select">
+                  <option value="">Loading repositories…</option>
+                </select>
+                <select id="assistant-model-select" class="toolbar-select">
+                  <option value="">Loading models…</option>
                 </select>
               </div>
-              <div class="row">
-                <button id="repo-snapshot-btn" class="ghost">Snapshot</button>
-                <button id="repo-debug-btn" class="ghost">Debug</button>
-                <button id="repo-apply-fix" class="ghost" title="Apply the safe machine fix (Server optimise: unload router model / stop app-controllable services when pressure or parallel heavy usage is high; external servers untouched)">Apply fix</button>
-                <button id="repo-copy-btn" class="ghost" title="Copy snapshot/debug output (incl. fix hints) for diagnose / bug fix">Copy output</button>
+              <div class="toolbar-row" style="gap:12px">
+                <span class="context-status" id="assistant-context-status">—</span>
               </div>
-              <textarea id="repo-ask" rows="2" aria-label="Repo agent question" placeholder="Ask the inbuilt repo agent — it sees branch, dirty files and related server ports…"></textarea>
-              <div class="row">
-                <select id="repo-target" title="Model answering as Repo agent" aria-label="Repo agent model">
-                  <option value="llama-router:bonsai-27b">Router · bonsai-27b</option>
-                  <option value="llama-router:bonsai-2b">Router · bonsai-2b (fast)</option>
-                  <option value="llama-router:qwen4-35b">Router · qwen4-35b</option>
-                  <option value="ollama:deepseek-r1:8b">Ollama · deepseek-r1:8b</option>
-                  <option value="qwen4-standalone:qwen4-35b">Qwen4 35B standalone · qwen4-35b</option>
-                </select>
-                <button id="repo-ask-btn">Ask repo agent</button>
-              </div>
-              <pre id="repo-out">Run Snapshot or Debug for the selected repo.</pre>
+            </div>
+            <!-- Chat composer -->
+            <div class="composer-wrapper" id="composer-wrapper">
+              <textarea
+                id="composer-input"
+                rows="1"
+                placeholder="Send a message…"
+                aria-label="Assistant message composer"
+                spellcheck="false"
+              ></textarea>
+              <button id="composer-send" class="send-btn">Send</button>
             </div>
           </section>
           <!-- Agent Registry screen (M28) -->

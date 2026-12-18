@@ -1079,3 +1079,203 @@ html[data-appearance="light"] {
 .collective-out:empty {
   display: none;
 }
+
+/* AI Assistant styles */
+.screen#screen-assistant .card-assistant {
+  overflow: hidden;
+}
+
+/* Conversation sidebar */
+.screen#screen-assistant .assistant-sidebar {
+  width: 280px;
+  flex-shrink: 0;
+  background: var(--lsms-surface);
+  border-right: 1px solid var(--lsms-divider);
+  height: fit-content;
+  padding: 8px 12px;
+}
+
+.screen#screen-assistant .sidebar-header {
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--lsms-divider);
+  font-size: 12px;
+  color: var(--lsms-text-dim);
+}
+
+.screen#screen-assistant .sidebar-chats {
+  max-height: 300px;
+  overflow-y: auto;
+  margin-bottom: 8px;
+}
+
+.screen#screen-assistant .chat-item {
+  padding: 6px 10px;
+  margin-bottom: 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--lsms-text);
+}
+
+.screen#screen-assistant .chat-item.active {
+  background: var(--lsms-primary-light);
+  color: var(--lsms-primary);
+}
+
+.screen#screen-assistant .sidebar-footer {
+  margin-top: auto;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.screen#screen-assistant .new-chat-btn {
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+/* Message area */
+.screen#screen-assistant .assistant-messages {
+  flex: 1;
+  padding: 12px;
+  overflow-y: auto;
+  background: var(--lsms-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* Message bubbles */
+.screen#screen-assistant .message {
+  max-width: 80%;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.screen#screen-assistant .bot-message {
+  align-self: flex-start;
+}
+
+.screen#screen-assistant .bot-message .avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--lsms-primary);
+  color: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  margin-right: 8px;
+}
+
+.screen#screen-assistant .bot-message .bubble {
+  background: var(--lsms-primary);
+  color: white;
+}
+
+.screen#screen-assistant .user-message {
+  align-self: flex-end;
+}
+
+.screen#screen-assistant .user-message .avatar {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--lsms-secondary);
+  color: var(--lsms-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  margin-left: 8px;
+}
+
+.screen#screen-assistant .user-message .bubble {
+  background: var(--lsms-secondary);
+  color: var(--lsms-text);
+}
+
+/* Toolbar */
+.screen#screen-assistant .toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--lsms-surface);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--lsms-divider);
+}
+
+.screen#screen-assistant .toolbar-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.screen#screen-assistant .toolbar-select {
+  flex: 1;
+  min-width: 150px;
+  padding: 6px 10px;
+  font-size: 12px;
+  border: 1px solid var(--lsms-border);
+  border-radius: 6px;
+  background: var(--lsms-input-bg);
+  color: var(--lsms-text);
+}
+
+.screen#screen-assistant .context-status {
+  font-size: 11px;
+  color: var(--lsms-text-dim);
+  white-space: nowrap;
+}
+
+/* Composer */
+.screen#screen-assistant .composer-wrapper {
+  padding: 8px 12px;
+  background: var(--lsms-surface);
+  border-top: 1px solid var(--lsms-divider);
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.screen#screen-assistant .composer-input {
+  flex: 1;
+  padding: 8px 10px;
+  font-size: 13px;
+  border: 1px solid var(--lsms-border);
+  border-radius: 6px;
+  background: var(--lsms-input-bg);
+  color: var(--lsms-text);
+  resize: vertical;
+  min-height: 32px;
+  max-height: 120px;
+}
+
+.screen#screen-assistant .send-btn {
+  padding: 0 12px;
+  background: var(--lsms-primary);
+  color: white;
+  border: none;
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+  height: 36px;
+}
+
+.screen#screen-assistant .send-btn:hover {
+  background: var(--lsms-primary-hover);
+}
+
+/* Empty state */
+.screen#screen-assistant .empty-state {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--lsms-text-dim);
+  font-size: 13px;
+}
