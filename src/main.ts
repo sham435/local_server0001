@@ -291,38 +291,64 @@ async function refreshAgentServers() {
   el.innerHTML = "";
   for (const s of servers) {
     const healthy = s.status === "running" && s.health === "healthy";
-    const dotColor = healthy
-      ? "var(--ok)"
+    // One tone drives both the status dot and the status tag (tokens only,
+    // paired light/dark): ok · warn · danger · idle.
+    const tone = healthy
+      ? "ok"
       : s.health === "degraded"
-        ? "var(--warn)"
+        ? "warn"
         : s.status === "failed" || s.health === "unhealthy"
-          ? "var(--danger)"
-        : s.status === "running" || s.status === "starting" || s.status === "stopping"
-          ? "var(--warn)"
-          : "#636366";
+          ? "danger"
+          : s.status === "running" || s.status === "starting" || s.status === "stopping"
+            ? "warn"
+            : "idle";
+    const dotColor =
+      tone === "ok"
+        ? "var(--lsms-ok)"
+        : tone === "warn"
+          ? "var(--lsms-warn)"
+          : tone === "danger"
+            ? "var(--lsms-danger)"
+            : "var(--lsms-text-dim)";
     const card = document.createElement("div");
     card.className = "agent-card";
+    // Header: verified identity (dot + name) and state pill on one line.
     const head = document.createElement("div");
-    head.className = "row";
-    head.innerHTML = `<span class="svc-name"><span style="color:${dotColor}">●</span> <b>${s.name}</b></span><span class="tag">${s.status.toUpperCase()} · ${s.health.toUpperCase()}${s.status === "running" || s.status === "starting" ? ` · ${(s.readiness || "").toUpperCase().replace("_", " ")}` : ""}</span>`;
+    head.className = "agent-head";
+    const title = document.createElement("span");
+    title.className = "agent-title";
+    const dot = document.createElement("span");
+    dot.className = "agent-dot";
+    dot.style.color = dotColor;
+    dot.textContent = "●";
+    dot.setAttribute("aria-hidden", "true");
+    const nameEl = document.createElement("b");
+    nameEl.textContent = s.name;
+    title.append(dot, nameEl);
+    const tag = document.createElement("span");
+    tag.className = `tag${tone === "idle" ? "" : ` tag-${tone}`}`;
+    tag.textContent = `${s.status.toUpperCase()} · ${s.health.toUpperCase()}${s.status === "running" || s.status === "starting" ? ` · ${(s.readiness || "").toUpperCase().replace("_", " ")}` : ""}`;
+    head.append(title, tag);
     card.appendChild(head);
+    // Endpoint row: URL + its Copy button stay visually grouped.
     const apiRow = document.createElement("div");
-    apiRow.className = "row";
+    apiRow.className = "agent-endpoint-row";
+    const apiLabel = document.createElement("span");
+    apiLabel.className = "agent-api-label";
+    apiLabel.textContent = "API";
     const ep = document.createElement("span");
     ep.className = "endpoint";
-    ep.textContent = `API: ${s.base_url}`;
+    ep.textContent = s.base_url;
     ep.title = s.base_url;
     const copyBtn = document.createElement("button");
     copyBtn.className = "ghost";
     copyBtn.textContent = "Copy";
     copyBtn.title = "Copy inference endpoint URL";
     copyBtn.onclick = () => copyText(s.base_url, copyBtn);
-    apiRow.appendChild(ep);
-    apiRow.appendChild(copyBtn);
+    apiRow.append(apiLabel, ep, copyBtn);
     card.appendChild(apiRow);
     const meta = document.createElement("div");
-    meta.className = "dim";
-    meta.style.fontSize = "11.5px";
+    meta.className = "agent-meta dim";
     // Verified runtime ownership (D-038) — never the configured manager
     // alone. Stopped services show their configured intent explicitly.
     const ownershipLabel = s.pid
@@ -351,11 +377,14 @@ async function refreshAgentServers() {
         .join(" · ") || "—";
     card.appendChild(meta);
     const actions = document.createElement("div");
-    actions.className = "row";
+    actions.className = "agent-actions";
     const stopBtn = document.createElement("button");
     stopBtn.className = "ghost";
     stopBtn.textContent = "Stop Server";
     const restartBtn = document.createElement("button");
+    // Context-appropriate primary action; muted ghost when lifecycle control
+    // is unavailable (external/orphaned/conflict) so no dead blue CTA shows.
+    restartBtn.className = s.capabilities.restart ? "" : "ghost";
     restartBtn.textContent = s.status === "stopped" ? "Start" : "Restart";
     const extRunning = !s.managed && s.status === "running";
     stopBtn.disabled = !s.capabilities.stop;
@@ -392,8 +421,10 @@ async function refreshAgentServers() {
     };
     stopBtn.onclick = () => act("stop_agent_server");
     restartBtn.onclick = () => act("restart_agent_server");
-    actions.appendChild(stopBtn);
+    // One right-aligned action cluster (primary lifecycle action first),
+    // identical order on every card — no buttons scattered across the row.
     actions.appendChild(restartBtn);
+    actions.appendChild(stopBtn);
     // Copy status + inference URL (users diagnose by copying messages out;
     // KI-015/017 rule: copyable by default). Full status text includes the
     // one-line meta already rendered on the card (ownership · resources).
@@ -432,8 +463,7 @@ async function refreshAgentServers() {
       panel.className = "manage-panel";
       panel.hidden = s.adoption !== "pending";
       const explain = document.createElement("div");
-      explain.className = "dim";
-      explain.style.fontSize = "11.5px";
+      explain.className = "manage-explain dim";
       const ownerOurs = ["supervised", "recovered", "launchagent", "homebrew"].includes(
         s.conflict_owner_ownership,
       );
@@ -479,9 +509,14 @@ async function refreshAgentServers() {
       }
       const adoptBtn = document.createElement("button");
       adoptBtn.textContent = modes.includes("recover") ? "Recover / Adopt" : "Adopt";
+      const copyMsgBtn = document.createElement("button");
+      copyMsgBtn.className = "ghost";
+      copyMsgBtn.textContent = "Copy message";
+      copyMsgBtn.title = "Copy adoption message for diagnose / bug fix";
       const adoptMsg = document.createElement("div");
-      adoptMsg.className = "dim";
-      adoptMsg.style.fontSize = "11.5px";
+      adoptMsg.className = "manage-msg dim";
+      copyMsgBtn.onclick = () =>
+        copyText(`${explain.textContent}\n${adoptMsg.textContent}`, copyMsgBtn);
       adoptBtn.onclick = async () => {
         const mode = radios.find((r) => r.checked)?.value ?? modes[0];
         adoptBtn.disabled = true;
@@ -496,15 +531,11 @@ async function refreshAgentServers() {
           adoptBtn.disabled = false;
         }
       };
-      panel.appendChild(adoptBtn);
+      const panelActions = document.createElement("div");
+      panelActions.className = "manage-actions";
+      panelActions.append(adoptBtn, copyMsgBtn);
+      panel.appendChild(panelActions);
       panel.appendChild(adoptMsg);
-      const copyMsgBtn = document.createElement("button");
-      copyMsgBtn.className = "ghost";
-      copyMsgBtn.textContent = "Copy message";
-      copyMsgBtn.title = "Copy adoption message for diagnose / bug fix";
-      copyMsgBtn.onclick = () =>
-        copyText(`${explain.textContent}\n${adoptMsg.textContent}`, copyMsgBtn);
-      panel.appendChild(copyMsgBtn);
       manageBtn.onclick = () => {
         panel.hidden = !panel.hidden;
       };
@@ -1062,24 +1093,55 @@ async function refresh() {
   servicesEl.innerHTML = "";
   for (const s of state.services ?? []) {
     const row = document.createElement("div");
-    row.className = "row";
-    const label = document.createElement("span");
-    label.className = "svc-name";
+    row.className = "row svc-row";
     const res = (state.resources ?? []).find((r) => r.id === s.id);
-    const usage =
-      res && res.pid ? ` <small>· ${res.cpu_percent.toFixed(0)}% CPU · footprint ${Math.round(res.mem_mb)} MB · RSS ${Math.round(res.rss_mb)} MB</small>` : "";
-    label.innerHTML = `<span class="${s.online ? "dot-on" : "dot-off"}">●</span> ${s.name} <small>:${s.port}</small>${usage}`;
-    label.title = `${s.id} — ${s.description}\nprobe: ${s.probe}, control: ${s.control}`;
-    row.appendChild(label);
+    // Grouped list row: identity + meta on the left, one aligned control
+    // cluster (lifecycle + Copy) on the right — same columns on every row.
+    const idEl = document.createElement("div");
+    idEl.className = "svc-id";
+    const titleLine = document.createElement("div");
+    titleLine.className = "svc-title";
+    const dot = document.createElement("span");
+    dot.className = `svc-dot ${s.online ? "dot-on" : "dot-off"}`;
+    dot.textContent = "●";
+    dot.setAttribute("aria-hidden", "true");
+    const nameEl = document.createElement("span");
+    nameEl.className = "svc-label";
+    nameEl.textContent = s.name;
+    const portEl = document.createElement("span");
+    portEl.className = "svc-port";
+    portEl.textContent = `:${s.port}`;
+    titleLine.append(dot, nameEl, portEl);
+    idEl.appendChild(titleLine);
+    const metaBits = [s.control];
+    if (res && res.pid) {
+      metaBits.push(
+        `${res.cpu_percent.toFixed(0)}% CPU`,
+        `footprint ${Math.round(res.mem_mb)} MB`,
+        `RSS ${Math.round(res.rss_mb)} MB`,
+      );
+    }
+    if (s.online && s.runtime_ownership === "app_orphaned") metaBits.push("orphaned");
+    const metaEl = document.createElement("div");
+    metaEl.className = "svc-meta";
+    metaEl.textContent = metaBits.join(" · ");
+    metaEl.title = metaEl.textContent;
+    idEl.appendChild(metaEl);
+    idEl.title = `${s.id} — ${s.description}\nprobe: ${s.probe}, control: ${s.control}`;
+    row.appendChild(idEl);
 
+    const side = document.createElement("div");
+    side.className = "svc-side";
     let ctlBtn: HTMLButtonElement | null = null;
     if (s.control === "monitor") {
-      const tag = document.createElement("small");
-      tag.className = "tag";
-      tag.textContent = "monitor";
-      row.appendChild(tag);
+      // Empty control slot keeps Copy aligned with every other row.
+      const spacer = document.createElement("span");
+      spacer.className = "svc-ctl-spacer";
+      spacer.setAttribute("aria-hidden", "true");
+      side.appendChild(spacer);
     } else {
       const btn = document.createElement("button");
+      btn.className = "ghost svc-ctl";
       ctlBtn = btn;
       if (s.control === "spawn" && s.online && !s.managed) {
         btn.textContent = s.runtime_ownership === "app_orphaned" ? "Orphaned" : "External";
@@ -1112,23 +1174,16 @@ async function refresh() {
           await refresh();
         };
       }
-      const tag = document.createElement("small");
-      tag.className = "tag";
-      tag.textContent = s.control;
-      const wrap = document.createElement("span");
-      wrap.appendChild(tag);
-      wrap.appendChild(document.createTextNode(" "));
-      wrap.appendChild(btn);
-      row.appendChild(wrap);
+      side.appendChild(btn);
     }
     // Per-service Copy: the whole service message for diagnose / bug fix.
     const copySvc = document.createElement("button");
-    copySvc.className = "ghost";
+    copySvc.className = "ghost svc-copy";
     copySvc.textContent = "Copy";
     copySvc.title = "Copy this service's status message";
     copySvc.onclick = () => copyText(svcStatusText(s, res), copySvc);
-    row.appendChild(document.createTextNode(" "));
-    row.appendChild(copySvc);
+    side.appendChild(copySvc);
+    row.appendChild(side);
     // Right-click: the row's own actions (macos-design-guidelines 1.4/6.2).
     row.addEventListener("contextmenu", (ev) => {
       ev.preventDefault();
@@ -1800,54 +1855,130 @@ function initPalette() {
   else if (action.startsWith("appearance:")) setAppearance(action.slice("appearance:".length));
 };
 
+function overviewSystemLine(sys: SystemResources): string {
+  return (
+    `pressure ${sys.pressure} · free ${sys.free_mem_mb} MB · swap ${sys.swap_used_mb ?? 0} MB` +
+    ` (in ${(sys.swap_in_per_sec ?? 0).toFixed(0)}/s · out ${(sys.swap_out_per_sec ?? 0).toFixed(0)}/s)` +
+    ` · compressed ${sys.compressed_mb ?? 0} MB · Metal wired ${
+      sys.wired_ok ? `${sys.wired_limit_mb} MB ✓` : `${sys.wired_limit_mb} MB (reset — reapply)`
+    }`
+  );
+}
+
+function incidentCopyText(a: WatchdogAlert): string {
+  return `[${a.code}] ${a.message}\nAction: ${a.action}`;
+}
+
 function renderOverview(state: RouterState) {
   const el = $("overview-body");
   if (selectionWithin(el)) return;
   const sys = state.system;
   const loaded = (state.models.data ?? []).filter((m) => statusValue(m) === "loaded");
-  const alerts = state.watchdog_alerts ?? [];
+  // Same 10-minute expiry window as the watchdog strip + dashboard (KI-015).
+  const alerts = (state.watchdog_alerts ?? []).filter(
+    (a) => a.at * 1000 >= Date.now() - 600000,
+  );
+  const gwUrl = "http://127.0.0.1:8090/v1";
+  const sysLine = overviewSystemLine(sys);
+  const loadedText = loaded.length ? loaded.map((m) => m.id).join(", ") : "none loaded";
+  const incidentRows = alerts
+    .map((a, i) => {
+      const time = new Date(a.at * 1000).toLocaleTimeString();
+      return (
+        `<div class="ov-incident${a.level === "critical" ? " critical" : ""}">` +
+        `<div>⚠ <b>${esc(a.code)}</b> <span class="dim">(${esc(a.level)} · ${esc(time)})</span> — ${esc(a.message)}</div>` +
+        `<div class="ov-incident-action"><span class="dim">Action: ${esc(a.action)}</span>` +
+        `<button class="ghost ov-copy-incident" data-i="${i}" title="Copy incident message + recommended action">Copy</button></div>` +
+        `</div>`
+      );
+    })
+    .join("");
   el.innerHTML =
     `<div style="font-size:12px">` +
-    `<div class="row"><span class="endpoint">http://127.0.0.1:8090/v1</span><button class="ghost" id="ov-copy-gw">Copy</button></div>` +
-    `<div style="margin-top:6px">pressure <b>${sys.pressure}</b> · free <b>${sys.free_mem_mb} MB</b> · swap <b>${sys.swap_used_mb ?? 0} MB</b> (in ${(sys.swap_in_per_sec ?? 0).toFixed(0)}/s · out ${(sys.swap_out_per_sec ?? 0).toFixed(0)}/s) · compressed ${sys.compressed_mb ?? 0} MB · Metal wired ${sys.wired_ok ? `${sys.wired_limit_mb} MB ✓` : `${sys.wired_limit_mb} MB (reset — reapply)`}</div>` +
-    `<div style="margin-top:6px"><b>Active models:</b> ${loaded.length ? loaded.map((m) => esc(m.id)).join(", ") : "none loaded"}</div>` +
-    `<div style="margin-top:6px"><b>Incidents:</b> ${alerts.length ? alerts.map((a) => `${esc(a.code)} (${esc(a.level)})`).join(", ") : "none"}</div>` +
+    `<div class="row"><span class="endpoint">${gwUrl}</span><button class="ghost" id="ov-copy-gw" title="Copy agent gateway URL">Copy</button></div>` +
+    `<div class="row" style="margin-top:6px;align-items:flex-start">` +
+    `<span class="ov-sys-line" style="flex:1;min-width:0">pressure <b>${esc(sys.pressure)}</b> · free <b>${sys.free_mem_mb} MB</b> · swap <b>${sys.swap_used_mb ?? 0} MB</b> (in ${(sys.swap_in_per_sec ?? 0).toFixed(0)}/s · out ${(sys.swap_out_per_sec ?? 0).toFixed(0)}/s) · compressed ${sys.compressed_mb ?? 0} MB · Metal wired ${sys.wired_ok ? `${esc(sys.wired_limit_mb)} MB ✓` : `${esc(sys.wired_limit_mb)} MB (reset — reapply)`}</span>` +
+    `<button class="ghost" id="ov-copy-sys" title="Copy system resource status (pressure · free RAM · swap · compressed · Metal wired)">Copy</button>` +
+    `</div>` +
+    `<div class="row" style="margin-top:6px"><span style="flex:1;min-width:0"><b>Active models:</b> ${loaded.length ? loaded.map((m) => esc(m.id)).join(", ") : "none loaded"}</span>` +
+    `<button class="ghost" id="ov-copy-models" title="Copy active models list">Copy</button></div>` +
+    `<div class="row" style="margin-top:6px"><span style="flex:1;min-width:0"><b>Incidents:</b> ${alerts.length ? alerts.map((a) => `${esc(a.code)} (${esc(a.level)})`).join(", ") : "none"}</span>` +
+    (alerts.length
+      ? `<button class="ghost" id="ov-copy-incidents" title="Copy all incidents with messages and recommended actions">Copy all</button>`
+      : "") +
+    `</div>` +
+    incidentRows +
     `<div class="dim" style="margin-top:8px;font-size:11px">Tabs above switch screens · ⌘K command palette · last screen is remembered.</div>` +
     `</div>`;
-  const btn = $("ov-copy-gw") as HTMLButtonElement | null;
-  if (btn) btn.onclick = () => copyText("http://127.0.0.1:8090/v1", btn);
+  const bind = (id: string, text: string) => {
+    const b = el.querySelector<HTMLButtonElement>(`#${id}`);
+    if (b) b.onclick = () => copyText(text, b);
+  };
+  bind("ov-copy-gw", gwUrl);
+  bind("ov-copy-sys", sysLine);
+  bind("ov-copy-models", loadedText);
+  if (alerts.length) bind("ov-copy-incidents", alerts.map(incidentCopyText).join("\n\n"));
+  el.querySelectorAll<HTMLButtonElement>(".ov-copy-incident").forEach((b) => {
+    const a = alerts[Number(b.dataset.i)];
+    if (a) b.onclick = () => copyText(incidentCopyText(a), b);
+  });
 }
 
 /// Part 13 Collective screen: verified pool + measured ranking + sample
 /// runs through the permanent gateway (local-auto / local-collective),
 /// with a collaboration inspector (stages, unload transitions, tokens).
+/// The latest sample survives the 2s poll and can be copied with the pool and
+/// ranking as one diagnostic report (AGENTS.md rule 10).
+let collectiveSampleRunning = false;
+let collectiveSampleHtml = "";
+let collectiveSampleText = "";
+
 async function renderCollective() {
   const sec = $("screen-assistant");
   if (!sec.classList.contains("active")) return;
   const el = $("collective-body");
-  if (selectionWithin(el)) return;
+  if (selectionWithin(el) || collectiveSampleRunning) return;
   try {
     const [caps, recs] = await Promise.all([
       (await fetch("http://127.0.0.1:8090/api/v1/optimizer/capabilities")).json(),
       (await fetch("http://127.0.0.1:8090/api/v1/optimizer/model-recommendations?task=deep")).json(),
     ]);
-    const pool = (caps.capabilities ?? [])
-      .map(
-        (c: Record<string, unknown>) =>
-          `<div style="font-size:12px">${esc(String(c.model))} · ${c.loaded ? "loaded" : "unloaded"} · ${esc(String(c.instance ?? "—"))} · est ${esc(String(c.est_mb))} MB${c.unloadable ? " · unloadable" : ""}</div>`,
-      )
-      .join("");
-    const ranked = (recs.ranked ?? [])
-      .map((r: [string, number]) => `<div style="font-size:12px">${esc(r[0])} — score ${r[1]}</div>`)
-      .join("");
+    const poolRows = (caps.capabilities ?? []).map(
+      (c: Record<string, unknown>) =>
+        `${String(c.model)} · ${c.loaded ? "loaded" : "unloaded"} · ${String(c.instance ?? "—")} · est ${String(c.est_mb)} MB${c.unloadable ? " · unloadable" : ""}`,
+    );
+    const rankRows = (recs.ranked ?? []).map((r: [string, number]) => `${r[0]} — score ${r[1]}`);
+    const pool = poolRows.map((row: string) => `<div style="font-size:12px">${esc(row)}</div>`).join("");
+    const ranked = rankRows.map((row: string) => `<div style="font-size:12px">${esc(row)}</div>`).join("");
     el.innerHTML =
       `<div><b>Pool</b> (verified instances)</div>${pool || '<div class="dim">no pool members</div>'}` +
       `<div style="margin-top:8px"><b>Ranking (deep tasks · measured outcomes + benchmarks)</b></div>${ranked || '<div class="dim">no evidence yet — run benchmarks or tasks first</div>'}` +
-      `<div class="row" style="margin-top:8px;gap:6px"><button id="coll-run-auto" class="ghost">Run local-auto sample</button><button id="coll-run-collective" class="ghost">Run local-collective sample</button></div>` +
-      `<div id="coll-out" class="dim" style="margin-top:8px;font-size:11.5px"></div>`;
+      `<div class="collective-actions"><button id="coll-run-auto" class="ghost">Run local-auto sample</button><button id="coll-run-collective" class="ghost">Run local-collective sample</button><button id="coll-copy" class="ghost" title="Copy pool, ranking, and the latest sample result for analysis">Copy analysis</button></div>` +
+      `<div id="coll-out" class="dim collective-out" aria-live="polite">${collectiveSampleHtml}</div>`;
+    const autoBtn = $("coll-run-auto") as HTMLButtonElement;
+    const collectiveBtn = $("coll-run-collective") as HTMLButtonElement;
+    const copyBtn = $("coll-copy") as HTMLButtonElement;
+    copyBtn.onclick = () => {
+      const report = [
+        "Pool (verified instances)",
+        poolRows.length ? poolRows.join("\n") : "no pool members",
+        "",
+        "Ranking (deep tasks · measured outcomes + benchmarks)",
+        rankRows.length ? rankRows.join("\n") : "no evidence yet — run benchmarks or tasks first",
+        "",
+        "Latest sample",
+        collectiveSampleText || "No sample run yet.",
+      ];
+      copyText(report.join("\n"), copyBtn);
+    };
     const runSample = async (model: string) => {
       const out = $("coll-out");
+      collectiveSampleRunning = true;
+      collectiveSampleText = `sample: ${model}\nrunning ${model} sample…`;
+      collectiveSampleHtml = esc(`running ${model} sample…`);
       out.textContent = `running ${model} sample…`;
+      autoBtn.disabled = true;
+      collectiveBtn.disabled = true;
       try {
         const r = await fetch("http://127.0.0.1:8090/v1/chat/completions", {
           method: "POST",
@@ -1860,33 +1991,48 @@ async function renderCollective() {
         });
         const d = await r.json();
         if (d.error) {
-          out.textContent = `⚠ ${String(d.error.message ?? "").slice(0, 200)}`;
+          const message = `⚠ ${String(d.error.message ?? "").slice(0, 200)}`;
+          collectiveSampleText = `sample: ${model}\n${message}`;
+          collectiveSampleHtml = esc(message);
+          out.textContent = message;
           return;
         }
         const content = String(d.choices?.[0]?.message?.content ?? "");
         const collab = d.x_local_collaboration;
+        const reportLines = [`sample: ${model}`, `Answer: ${content.slice(0, 400)}`];
         let inspector = "";
         if (collab?.stages) {
-          inspector =
-            `<div style="margin-top:6px"><b>Collaboration</b> (analyzer ${esc(String(collab.analyzer ?? "?"))} → synthesizer ${esc(String(collab.synthesizer ?? "?"))})</div>` +
-            collab.stages
-              .map(
-                (s: Record<string, unknown>) =>
-                  `<div style="font-size:11.5px">stage ${esc(String(s.stage))}: ${esc(String(s.model))} · ${s.ok ? "ok" : `FAIL http ${esc(String(s.http))}`} · ${esc(String(s.secs))}s · ${esc(String(s.completion_tokens))} tok${s.action === "run_after_unload" ? " · unloaded previous first" : ""}</div>`,
-              )
-              .join("");
+          const collaborationLine = `Collaboration (analyzer ${String(collab.analyzer ?? "?")} → synthesizer ${String(collab.synthesizer ?? "?")})`;
+          reportLines.push(collaborationLine);
+          inspector = `<div style="margin-top:6px"><b>${esc(collaborationLine)}</b></div>`;
+          for (const s of collab.stages as Record<string, unknown>[]) {
+            const stageLine = `stage ${String(s.stage)}: ${String(s.model)} · ${s.ok ? "ok" : `FAIL http ${String(s.http)}`} · ${String(s.secs)}s · ${String(s.completion_tokens)} tok${s.action === "run_after_unload" ? " · unloaded previous first" : ""}`;
+            reportLines.push(stageLine);
+            inspector += `<div style="font-size:11.5px">${esc(stageLine)}</div>`;
+          }
         }
         if (d.x_local_participation) {
           const p = d.x_local_participation as Record<string, unknown>;
-          inspector += `<div style="font-size:11.5px;margin-top:4px">orchestrator ${esc(String(p.orchestrator ?? "?"))} · task ${esc(String(p.task ?? "?"))} · resolved ${esc(String(p.resolved ?? "?"))}</div>`;
+          const participationLine = `orchestrator ${String(p.orchestrator ?? "?")} · task ${String(p.task ?? "?")} · resolved ${String(p.resolved ?? "?")}`;
+          reportLines.push(participationLine);
+          inspector += `<div style="font-size:11.5px;margin-top:4px">${esc(participationLine)}</div>`;
         }
-        out.innerHTML = `<b>Answer:</b> ${esc(content.slice(0, 400))}${inspector}`;
+        collectiveSampleText = reportLines.join("\n");
+        collectiveSampleHtml = `<b>Answer:</b> ${esc(content.slice(0, 400))}${inspector}`;
+        out.innerHTML = collectiveSampleHtml;
       } catch (e) {
-        out.textContent = `⚠ ${String(e).slice(0, 160)}`;
+        const message = `⚠ ${String(e).slice(0, 160)}`;
+        collectiveSampleText = `sample: ${model}\n${message}`;
+        collectiveSampleHtml = esc(message);
+        out.textContent = message;
+      } finally {
+        collectiveSampleRunning = false;
+        autoBtn.disabled = false;
+        collectiveBtn.disabled = false;
       }
     };
-    ($("coll-run-auto") as HTMLButtonElement).onclick = () => void runSample("local-auto");
-    ($("coll-run-collective") as HTMLButtonElement).onclick = () => void runSample("local-collective");
+    autoBtn.onclick = () => void runSample("local-auto");
+    collectiveBtn.onclick = () => void runSample("local-collective");
   } catch (e) {
     el.textContent = `⚠ ${String(e).slice(0, 160)}`;
   }

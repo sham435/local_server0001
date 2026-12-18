@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos-build:
+    name: Test and build macOS app
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        # This repository does not have a lockfile yet (T-002), so npm ci
+        # cannot be used. Switch to npm ci once package-lock.json is committed.
+        run: npm install --no-audit --no-fund
+
+      - name: Type-check and build frontend
+        run: npm run build
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build macOS app and DMG
+        run: npm run tauri -- build --bundles dmg
+
+      - name: Upload DMG build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: local-server-macos-dmg
+          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 7

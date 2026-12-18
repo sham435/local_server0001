@@ -176,6 +176,33 @@ header {
   -webkit-user-select: text;
 }
 
+/* Overview incident rows (System overview card): full message + action + Copy */
+.ov-incident {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 159, 10, 0.45);
+  background: rgba(255, 159, 10, 0.12);
+  border-radius: 8px;
+  line-height: 1.45;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.ov-incident.critical {
+  border-color: rgba(255, 69, 58, 0.55);
+  background: rgba(255, 69, 58, 0.12);
+}
+.ov-incident-action {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.ov-incident-action button {
+  flex-shrink: 0;
+}
+
 /* Task/agent-job + repo-agent output must be selectable for diagnose + bug reports */
 #tasks,
 #tasks *,
@@ -786,4 +813,269 @@ html[data-appearance="light"] {
   html[data-appearance="system"] {
     --lsms-popover-bg: rgba(246, 246, 248, 0.88);
   }
+}
+
+/* ---------------------------------------------------------------------------
+   Servers screen (ui-ux-pro-max + macos-design-guidelines pass): one coherent
+   card hierarchy (status dot + name + state pill, grouped endpoint, meta,
+   single right-aligned action cluster) for managed agent servers; the
+   all-local-servers registry becomes a grouped list with aligned columns.
+   Design tokens only (light+dark paired), compact 28-30px controls, visible
+   focus inherited from the global focus-visible rule.
+   --------------------------------------------------------------------------- */
+.agent-card {
+  border: 1px solid var(--lsms-border-soft);
+  background: var(--lsms-surface);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-top: 10px;
+  transition: border-color 150ms ease, background-color 150ms ease;
+}
+.agent-card:hover {
+  border-color: var(--lsms-border);
+}
+.agent-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.agent-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--lsms-text);
+}
+.agent-title b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-dot {
+  flex: none;
+  font-size: 11px;
+  line-height: 1;
+}
+.tag {
+  border: 1px solid var(--lsms-border-soft);
+}
+.tag.tag-ok {
+  color: var(--lsms-ok);
+}
+.tag.tag-warn {
+  color: var(--lsms-warn);
+}
+.tag.tag-danger {
+  color: var(--lsms-danger);
+}
+.agent-endpoint-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 8px;
+}
+.agent-api-label {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--lsms-text-dim);
+}
+.agent-endpoint-row .endpoint {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11.5px;
+}
+.agent-endpoint-row button,
+.agent-actions button,
+.manage-actions button,
+.svc-row button {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 7px;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease,
+    opacity 150ms ease, transform 150ms ease;
+}
+.agent-endpoint-row button {
+  flex: none;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.agent-meta {
+  margin-top: 6px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--lsms-text-dim);
+  overflow-wrap: anywhere;
+}
+.agent-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--lsms-border-soft);
+}
+.manage-panel {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--lsms-border-soft);
+  border-radius: 9px;
+  background: var(--lsms-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+.manage-explain,
+.manage-msg {
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.manage-msg:empty {
+  display: none;
+}
+.manage-opt {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--lsms-text);
+}
+.manage-opt input {
+  accent-color: var(--lsms-accent);
+}
+.manage-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* All local servers: grouped list, aligned trailing columns */
+#services {
+  display: flex;
+  flex-direction: column;
+}
+.svc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--lsms-border-soft);
+  transition: background-color 150ms ease;
+}
+.svc-row:last-child {
+  border-bottom: none;
+}
+.svc-row:hover {
+  background: var(--lsms-surface);
+}
+.svc-id {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.svc-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lsms-text);
+}
+.svc-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.svc-dot {
+  flex: none;
+  font-size: 10px;
+  line-height: 1;
+}
+.svc-dot.dot-on {
+  color: var(--lsms-ok);
+}
+.svc-dot.dot-off {
+  color: var(--lsms-text-dim);
+}
+.svc-port {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--lsms-text-dim);
+}
+.svc-meta {
+  margin-left: 16px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--lsms-text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.svc-side {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.svc-row button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 7px;
+}
+.svc-ctl,
+.svc-ctl-spacer {
+  width: 74px;
+}
+.svc-copy {
+  width: 46px;
+}
+
+/* Collective samples: aligned actions + persistent, selectable analysis. */
+.collective-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.collective-actions button {
+  min-height: 30px;
+  padding: 4px 11px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 7px;
+}
+.collective-out {
+  margin-top: 10px;
+  font-size: 11.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.collective-out:empty {
+  display: none;
 }

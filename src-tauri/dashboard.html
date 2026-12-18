@@ -99,7 +99,10 @@
 
   <section class="card">
     <h2>Resource usage <small>live · per-process subtree · refreshes 5s</small></h2>
-    <div id="res-system" class="dim">Loading system resources…</div>
+    <div id="res-system-row" class="row" style="align-items:flex-start;gap:8px">
+      <div id="res-system" class="dim" style="flex:1;min-width:0">Loading system resources…</div>
+      <button id="res-copy-btn" style="flex-shrink:0" title="Copy system resource status (RAM · Metal wired · compressed · swap)">Copy</button>
+    </div>
     <div id="res-warnings"></div>
     <div id="optimizer-row" class="dim" style="margin-top:6px"></div>
     <div id="watchdog-alerts"></div>
@@ -317,6 +320,15 @@ async function loadResources() {
     $("res-system").textContent = "Resources unavailable: " + String(e).slice(0, 120);
   }
 }
+
+$("res-copy-btn").onclick = async () => {
+  const btn = $("res-copy-btn");
+  try {
+    await navigator.clipboard.writeText($("res-system").textContent || "");
+    btn.textContent = "Copied ✓";
+    setTimeout(() => (btn.textContent = "Copy"), 1200);
+  } catch (e) { /* clipboard unavailable */ }
+};
 
 let lastDashLog = "";
 async function loadLogs() {
