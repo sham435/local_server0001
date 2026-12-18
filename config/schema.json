@@ -261,7 +261,8 @@
         "service": {
           "enum": [
             "llama-router",
-            "ollama"
+            "ollama",
+            "qwen4-standalone"
           ]
         },
         "model": {
@@ -326,7 +327,8 @@
         "service": {
           "enum": [
             "llama-router",
-            "ollama"
+            "ollama",
+            "qwen4-standalone"
           ]
         },
         "model": {

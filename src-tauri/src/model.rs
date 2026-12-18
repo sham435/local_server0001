@@ -738,7 +738,7 @@ pub(crate) fn can_transition(from: &str, to: &str) -> bool {
 
 pub(crate) const TASK_AGENTS: [&str; 6] =
     ["local-server UI", "Qoder", "OpenCode", "Shams AI", "Ollama", "Repo agent"];
-pub(crate) const TASK_SERVICES: [&str; 2] = ["llama-router", "ollama"];
+pub(crate) const TASK_SERVICES: [&str; 3] = ["llama-router", "ollama", "qwen4-standalone"];
 
 pub(crate) fn validate_task_submission(
     agent: &str,
@@ -772,6 +772,15 @@ pub(crate) fn build_task_request(
     match service {
         "llama-router" => Ok((
             "http://127.0.0.1:8083/v1/chat/completions".to_string(),
+            serde_json::json!({
+                "model": model,
+                "messages": messages,
+                "max_tokens": 512,
+                "stream": false
+            }),
+        )),
+        "qwen4-standalone" => Ok((
+            "http://127.0.0.1:8081/v1/chat/completions".to_string(),
             serde_json::json!({
                 "model": model,
                 "messages": messages,

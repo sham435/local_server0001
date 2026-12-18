@@ -2587,6 +2587,23 @@ fn resident_credit_mb(service: &str, model: &str, est: u64) -> u64 {
             }
             0
         }
+        "qwen4-standalone" => {
+            // Reusing the already-loaded standalone must not ask for another
+            // 12 GB model allocation. Verify the provider's model list rather
+            // than trusting process existence or config alone.
+            if let Some(v) = sync_http_get_json(QWEN_PORT, "/models") {
+                if let Some(arr) = models_list_array(&v) {
+                    for m in arr {
+                        if let Some(id) = models_list_id(m) {
+                            if id == model || estimate_model_mb(&id) == est {
+                                return est;
+                            }
+                        }
+                    }
+                }
+            }
+            0
+        }
         "ollama" => {
             if let Some(v) = sync_http_get_json(11434, "/api/ps") {
                 if let Some(arr) = v.get("models").and_then(|m| m.as_array()) {
@@ -3026,8 +3043,8 @@ fn enqueue_task(
         // + timeout so a busy single-server queue can't leave them
         // "running continuously" (duplicate submissions made this worse).
         let req_timeout = if agent == "Repo agent" {
-            body["max_tokens"] = serde_json::json!(256);
-            Duration::from_secs(90)
+            body["max_tokens"] = serde_json::json!(512);
+            Duration::from_secs(120)
         } else {
             Duration::from_secs(300)
         };
@@ -6553,6 +6570,10 @@ mod tests {
         assert!(url.ends_with("/api/chat"));
         assert_eq!(body["model"], "deepseek-r1:8b");
         assert_eq!(body["options"]["num_ctx"], 8192);
+        let (url, body) = build_task_request("qwen4-standalone", "qwen4-35b", "hi").unwrap();
+        assert_eq!(url, "http://127.0.0.1:8081/v1/chat/completions");
+        assert_eq!(body["model"], "qwen4-35b");
+        assert!(validate_task_submission("Repo agent", "qwen4-standalone", "qwen4-35b", "hi").is_ok());
         assert!(validate_task_submission("Qoder", "llama-router", "m", "   ").is_err());
         assert!(validate_task_submission("Nobody", "llama-router", "m", "hi").is_err());
         assert!(validate_task_submission("Qoder", "llama-router", "m", "hi").is_ok());

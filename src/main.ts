@@ -1362,8 +1362,25 @@ $("repo-ask-btn").onclick = async () => {
       model: target.slice(sep + 1),
       prompt: context,
     });
-    repoOut.textContent = "Submitted as a Repo agent task — watch it run in Tasks below.";
-    await refreshTasks();
+    repoOut.textContent = `Submitted as a Repo agent task — watching for result…`;
+    // Poll for completion every 1.2 s (watchdog-style 10 min guard not needed here).
+    let attempts = 0;
+    while (attempts < 30) {
+      await new Promise((r) => setTimeout(r, 1200));
+      const tasks = await invoke<TaskRecord[]>("list_tasks");
+      const last = tasks[tasks.length - 1];
+      if (last && last.status === "completed") {
+        const ans = last.result ? last.result.slice(0, 600) : "";
+        repoOut.textContent = `Repo agent answer:\n${ans}${ans && !q.includes("\n") ? "\n" : ""}Task completed: ${last.id}`;
+        break;
+      }
+      if (last && last.status === "failed") {
+        repoOut.textContent = `Repo agent task failed:\n${last.error ? last.error.slice(0, 300) : "no error text"}Task ID: ${last.id}`;
+        break;
+      }
+      attempts++;
+    }
+    if (attempts >= 30) repoOut.textContent = `Repo agent task did not complete within polling window (${attempts * 1.2}s). Check Tasks screen for status.`;
   } catch (e) {
     repoOut.textContent = `⚠ ${String(e)}`;
   } finally {
