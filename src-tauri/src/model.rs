@@ -810,9 +810,18 @@ pub(crate) fn validate_agent_profile(profile: &AgentProfile) -> Result<(), Strin
     Ok(())
 }
 
+/// Embedded fallback so the packaged app (where the process CWD is not the
+/// repository root) can still load the default profiles. A read failure of
+/// the caller-supplied path falls back to this bundled copy; a parse failure
+/// is always surfaced (never silently swallowed).
+const EMBEDDED_AGENT_PROFILES: &str = include_str!("../../config/agent-profiles.json");
+
 /// Load and validate all agent profiles from config.
 pub(crate) fn load_agent_profiles(path: &Path) -> Result<Vec<AgentProfile>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => EMBEDDED_AGENT_PROFILES.to_string(),
+    };
     let f: AgentProfilesFile = serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
     let mut profiles = Vec::new();
     for p in &f.profiles {
@@ -2345,4 +2354,30 @@ pub(crate) fn plan_optimise(
         ));
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_agent_profiles_are_valid() {
+        // Guards the shipped data file: if config/agent-profiles.json drifts
+        // out of contract, the bundled app's Agent Registry breaks silently.
+        let tmp = std::env::temp_dir().join(format!("lm-agent-profiles-test-{}.json", std::process::id()));
+        std::fs::write(&tmp, EMBEDDED_AGENT_PROFILES).unwrap();
+        let profiles = load_agent_profiles(&tmp).expect("embedded agent profiles must validate");
+        std::fs::remove_file(&tmp).ok();
+        assert_eq!(profiles.len(), 5);
+        for role in ["planner", "coder", "tester", "reviewer", "release-agent"] {
+            assert!(profiles.iter().any(|p| p.role == role), "missing role {role}");
+        }
+    }
+
+    #[test]
+    fn missing_agent_profiles_file_falls_back_to_embedded() {
+        let missing = std::env::temp_dir().join("lsms-definitely-missing-agent-profiles.json");
+        let profiles = load_agent_profiles(&missing).expect("missing file must fall back to embedded profiles");
+        assert_eq!(profiles.len(), 5);
+    }
 }

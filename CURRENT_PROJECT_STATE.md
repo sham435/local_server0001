@@ -1,4 +1,4 @@
-# CURRENT_PROJECT_STATE — snapshot 2026-12-18 (M28 diagnostic UI polish + Collective Copy analysis + GitHub Actions/Releases; installed app pid 49503)
+# CURRENT_PROJECT_STATE — snapshot 2026-12-19 (M31 post-M30 hang fix + working repo-aware AI Assistant + TwIL 8B in assistant model list + Agent Registry data/schema split; installed app pid 88733)
 
 _Last verified this session. Refresh after every meaningful change (AGENTS.md rule 4)._
 
@@ -11,6 +11,7 @@ _Last verified this session. Refresh after every meaningful change (AGENTS.md ru
 
 ## Implemented & verified (installed build + live checks)
 
+- **2026-12-19 (M31, T-126/T-127, D-059/D-060, KI-037/KI-038) — installed build pid 88733:** post-M30 "Loading…" hang fixed (retired repo-agent block in `src/main.ts` bound removed DOM ids at module eval → `TypeError` before first `refresh()`); AI Assistant now gateway-backed (`:8090/v1/chat/completions`) with optional repo snapshot context and **`twil-8b — TwIL 8B Q4_K_M (:8084), reasoning`** added to `ASSISTANT_MODELS`; `config/agent-profiles.json` real data (5 profiles) with schema moved to `config/agent-profiles.schema.json`, `$ref` fixed, embedded read-failure fallback + 2 Rust tests, orphan `screen-agent-registry` merged into Agents screen. VERIFIED live: Overview/Agents/AI Assistant screenshots, AX tree shows 5 profiles and the twil-8b model option, UI chat `twil-8b` → `pong`, gateway `twil-8b` HTTP 200 `pong` (1.4 s), `tsc --noEmit` clean, `vite build` clean, `cargo test` 25/25, release `.app` rebuilt + `ditto` installed.
 - Universal registry (14 services after OpenClaw removal, spawn/brew/monitor), router preset + model switching (API-proven), AI hub panel (Qoder/OpenCode/Shams/Ollama detection, secret-free), task runner MVP with duplicate suppression, repo agent snapshot/debug/ask (memory checks pending, above), central schema + MVC fail-closed validation.
 - Backend API + RBAC: loopback-dev default; token mode live-tested (401/403/400/200 matrix, viewer redaction, dashboard served at `/`).
 - Dynamic resources: `/api/resources` + window/dashboard CPU·MB per service from live ps/lsof subtrees (system RAM/wired included).
@@ -49,4 +50,5 @@ _Last verified this session. Refresh after every meaningful change (AGENTS.md ru
 
 ## Live environment (re-probe on resume, drifts daily)
 
+- **2026-12-19 probe:** gateway :8090 HTTP 200; **TwIL 8B Q4_K_M RUNNING** on :8084 (pid 12195, `/health` 200, orphaned/not controllable); llama-router :8083 stopped; Qwen4 :8081 stopped; Bonsai 27B :8080 stopped; Ollama :11434 stopped; wired limit 0 MB (reapply once per reboot). AI Assistant chat verified live via `twil-8b` (UI + gateway).
 Bonsai 27B standalone :8080 **STOPPED at the 2026-12-18 probe** · llama.cpp router **:8083** (stopped; Start available) · **Qwen4 35B standalone :8081 — RUNNING pid 29876 at the 2026-12-18 probe (app-orphaned/provenance-known; health ok; needs ~12 GB resident → single-heavy-model policy while running)** · optimise now covers recovered services + offline services are never controllable (KI-028) · wired limit reset to 0 again — reapply is a user-run `sudo sysctl iogpu.wired_limit_mb=18944` · Ollama :11434 via user LaunchAgent `com.sham4.ollama-serve` — **STOPPED at the 2026-12-18 probe; Start uses the capped 8192-context LaunchAgent path (KI-016).** Reminder: reopening Ollama.app GUI re-imposes its 65536 serve and displaces the agent again · PostgreSQL@18 :5432 · Redis :6379 · MinIO :9000 · MongoDB :27017 · Shams Puma :3001 · Tor :9050 · MySQL stopped · OpenClaw stopped + deregistered (KI-014). Wired limit 18944 applied at last probe (`wired_ok: true`) — if it resets to 0, reapply is a **user-run sudo command** (present exact command to user; agent does not run sudo).

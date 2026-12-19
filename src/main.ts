@@ -76,12 +76,6 @@ interface RepoSnapshot {
   ports: Array<{ port: number; online: boolean }>;
 }
 
-interface DebugReport {
-  repo_id: string;
-  checks: Array<{ name: string; status: string; detail: string; fix: string }>;
-  machine?: Array<{ label: string; value: string; status: string; fix_hint: string }>;
-}
-
 interface AgentProfile {
   id: string;
   name: string;
@@ -247,7 +241,6 @@ function showCtxMenu(
   window.setTimeout(() => document.addEventListener("mousedown", off, true), 0);
 }
 const logsEl = $("logs");
-let lastRouterLog = "";
 const metaEl = $("meta");
 
 function esc(s: string): string {
@@ -571,16 +564,25 @@ async function refreshAgentServers() {
 // ---------------------------------------------------------------------------
 
 async function refreshAgentProfiles() {
+  const list = $("profile-list");
+  if (!list || selectionWithin(list)) return;
   let profiles: AgentProfile[];
   try {
     profiles = await invoke<AgentProfile[]>("load_agent_profiles", { path: "config/agent-profiles.json" });
   } catch (e) {
-    $("profile-list").textContent = `⚠ Failed to load profiles: ${String(e)}`;
+    const msg = `⚠ Failed to load profiles: ${String(e)}`;
+    if (list.dataset.sig !== msg) {
+      list.dataset.sig = msg;
+      list.textContent = msg;
+    }
     return;
   }
-  $("profile-list").innerHTML = "";
+  const sig = JSON.stringify(profiles);
+  if (list.dataset.sig === sig) return; // unchanged — keep DOM (and focus) stable across polls
+  list.dataset.sig = sig;
+  list.innerHTML = "";
   if (profiles.length === 0) {
-    $("profile-list").innerHTML = `<div class="dim">No agent profiles configured</div>`;
+    list.innerHTML = `<div class="dim">No agent profiles configured</div>`;
     return;
   }
   for (const p of profiles) {
@@ -590,13 +592,13 @@ async function refreshAgentProfiles() {
       <div class="agent-head">
         <span class="agent-title">
           <span class="agent-dot" style="color:var(--lsms-text)">●</span>
-          <b>${p.name}</b> (${p.role})
+          <b>${esc(p.name)}</b> (${esc(p.role)})
         </span>
       </div>
       <div class="agent-meta dim">
-        model: ${p.modelPreferences
-          .map((m) => `${m.model}@${m.harness}`)
-          .join(", ") || "—"} · ${p.lifecycle.approvalRequired ? "approval required" : "auto-start"} · maxConcurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}
+        model: ${esc(
+          p.modelPreferences.map((m) => `${m.model}@${m.harness}`).join(", ") || "—",
+        )} · ${p.lifecycle.approvalRequired ? "approval required" : "auto-start"} · maxConcurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}
       </div>
       <div class="agent-actions">
         <button class="ghost" title="View details">Details</button>
@@ -606,7 +608,7 @@ async function refreshAgentProfiles() {
     actions?.addEventListener("click", () => {
       alert(`Profile: ${p.name}\nRole: ${p.role}\nID: ${p.id}\nModels: ${p.modelPreferences.length} preferences\nApproval required: ${p.lifecycle.approvalRequired}\nMax concurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}`);
     });
-    $("profile-list").appendChild(card);
+    list.appendChild(card);
   }
 }
 
@@ -1293,7 +1295,6 @@ async function refresh() {
   if (($("logs-box") as HTMLDetailsElement).open) {
     try {
       const lines = await invoke<string[]>("get_logs", { id: "llama-router" });
-      lastRouterLog = lines.join("\n");
       logsEl.textContent = lines.slice(-80).join("\n") || "—";
       logsEl.scrollTop = logsEl.scrollHeight;
     } catch {
@@ -1319,156 +1320,189 @@ routerBtn.onclick = async () => {
   await refresh();
 };
 
-// --- Repo-aware debug + help agent (inbuilt) -------------------------------
-const repoOut = $("repo-out");
-const repoSelect = $("repo-select") as HTMLSelectElement;
-
-async function loadRepos() {
-  try {
-    const repos = await invoke<RepoInfo[]>("list_repos");
-    repoSelect.innerHTML = "";
-    for (const r of repos) {
-      const opt = document.createElement("option");
-      opt.value = r.id;
-      opt.textContent = r.name;
-      opt.title = `${r.path}\n${r.description}`;
-      repoSelect.appendChild(opt);
-    }
-    if (repos.length === 0) repoSelect.innerHTML = `<option value="">No repos.json found</option>`;
-  } catch {
-    /* keep placeholder */
-  }
+// --- AI Assistant (conversational, gateway-backed) --------------------------
+// Replaces the retired repo-agent task UI (removed from index.html in M30).
+// Sends through the local gateway (:8090, /v1/chat/completions) — the same
+// path the collective sample uses — with optional repo context.
+interface ChatTurn {
+  role: "user" | "assistant";
+  content: string;
 }
+const ASSISTANT_MODELS: Array<[string, string]> = [
+  ["local-auto", "local-auto — adaptive pick (recommended)"],
+  ["local-collective", "local-collective — multi-model collaboration"],
+  ["bonsai-27b", "bonsai-27b — router, 27B dense"],
+  ["bonsai-2b", "bonsai-2b — router, 2B fast"],
+  ["qwen4-35b", "qwen4-35b — router, MoE"],
+  ["twil-8b", "twil-8b — TwIL 8B Q4_K_M (:8084), reasoning"],
+  ["deepseek-r1-8b", "deepseek-r1-8b — router, reasoning"],
+];
 
-function formatSnapshot(s: RepoSnapshot): string {
-  const lines = [
-    `${s.name} (${s.id})`,
-    `path: ${s.path} [${s.exists ? "exists" : "MISSING"}]`,
-    s.is_git
-      ? `git: branch ${s.branch || "?"} · ${s.dirty_count} uncommitted file(s) · last: ${s.last_commit || "?"}`
-      : "git: not a repository",
-  ];
-  if (s.dirty_sample.length) lines.push(`dirty: ${s.dirty_sample.join(", ")}`);
-  lines.push(
-    `ports: ${s.ports.map((p) => `:${p.port} ${p.online ? "●" : "○"}`).join("  ") || "—"}`,
-  );
-  return lines.join("\n");
-}
+const assistantMessages = () => document.getElementById("assistant-messages");
+const assistantInput = document.getElementById("composer-input") as HTMLTextAreaElement | null;
+const assistantSend = document.getElementById("composer-send") as HTMLButtonElement | null;
+const assistantRepoSelect = document.getElementById("assistant-repo-select") as HTMLSelectElement | null;
+const assistantModelSelect = document.getElementById("assistant-model-select") as HTMLSelectElement | null;
+const assistantStatus = document.getElementById("assistant-context-status");
 
-$("repo-snapshot-btn").onclick = async () => {
+let chatHistory: ChatTurn[] = [];
+let assistantSending = false;
+
+async function assistantRepoContext(): Promise<string> {
+  const repoId = assistantRepoSelect?.value;
+  if (!repoId) return "";
   try {
-    const s = await invoke<RepoSnapshot>("repo_snapshot", { id: repoSelect.value });
-    repoOut.textContent = formatSnapshot(s);
-  } catch (e) {
-    repoOut.textContent = `⚠ ${String(e)}`;
-  }
-};
-
-$("repo-debug-btn").onclick = async () => {
-  try {
-    const r = await invoke<DebugReport>("debug_repo", { id: repoSelect.value });
-    repoOut.textContent = r.checks
-      .map(
-        (c) =>
-          `[${c.status}] ${c.name} — ${c.detail}` + (c.fix ? `\n  fix: ${c.fix}` : ""),
-      )
-      .concat(
-        (r.machine ?? []).map(
-          (c) => `[${c.status}] ${c.label} — ${c.value}` + (c.fix_hint ? `\n  fix: ${c.fix_hint}` : ""),
-        ),
-      )
-      .join("\n");
-  } catch (e) {
-    repoOut.textContent = `⚠ ${String(e)}`;
-  }
-};
-
-$("repo-apply-fix").onclick = async () => {
-  // T-014: one-click safe machine fix from the AI Assistant screen —
-  // same typed Server optimise path the buttons use (external servers
-  // untouched, never arbitrary kills).
-  const btn = $("repo-apply-fix") as HTMLButtonElement;
-  btn.disabled = true;
-  try {
-    const r = await invoke<OptimiseReport>("server_optimise");
-    const detail = r.steps.length ? r.steps.join("; ") : r.advice.join("; ");
-    statusEl.textContent = `Apply fix: freed ~${Math.round(r.freed_mb)} MB — ${detail}`.slice(0, 110);
-    statusEl.className = "on";
-  } catch (e) {
-    statusEl.textContent = `⚠ ${String(e).slice(0, 90)}`;
-    statusEl.className = "off";
-  }
-  btn.disabled = false;
-  await refresh();
-};
-
-$("repo-ask-btn").onclick = async () => {
-  const btn = $("repo-ask-btn") as HTMLButtonElement;
-  if (btn.disabled) return;
-  const q = ($("repo-ask") as HTMLTextAreaElement).value.trim();
-  if (!q) return;
-  btn.disabled = true;
-  const target = ($("repo-target") as HTMLSelectElement).value;
-  const sep = target.indexOf(":");
-  try {
-    const s = await invoke<RepoSnapshot>("repo_snapshot", { id: repoSelect.value });
-    const context =
-      `Repo-aware context (from local-server Repo agent):\n` +
+    const s = await invoke<RepoSnapshot>("repo_snapshot", { id: repoId });
+    return (
+      "Repository context (local-server AI Assistant):\n" +
       `repo=${s.name} (${s.id}) path=${s.path} exists=${s.exists} git=${s.is_git} ` +
       `branch=${s.branch || "-"} dirty=${s.dirty_count} last_commit="${s.last_commit}" ` +
-      `ports=${s.ports.map((p) => `${p.port}:${p.online ? "up" : "down"}`).join(",")}\n` +
-      (s.dirty_sample.length ? `dirty_sample=${s.dirty_sample.join(", ")}\n` : "") +
-      `\nQuestion:\n${q}`;
-    await invoke("submit_task", {
-      agent: "Repo agent",
-      service: target.slice(0, sep),
-      model: target.slice(sep + 1),
-      prompt: context,
-    });
-    repoOut.textContent = `Submitted as a Repo agent task — watching for result…`;
-    // Poll for completion every 1.2 s (watchdog-style 10 min guard not needed here).
-    let attempts = 0;
-    while (attempts < 30) {
-      await new Promise((r) => setTimeout(r, 1200));
-      const tasks = await invoke<TaskRecord[]>("list_tasks");
-      const last = tasks[tasks.length - 1];
-      if (last && last.status === "completed") {
-        const ans = last.result ? last.result.slice(0, 600) : "";
-        repoOut.textContent = `Repo agent answer:\n${ans}${ans && !q.includes("\n") ? "\n" : ""}Task completed: ${last.id}`;
-        break;
-      }
-      if (last && last.status === "failed") {
-        repoOut.textContent = `Repo agent task failed:\n${last.error ? last.error.slice(0, 300) : "no error text"}Task ID: ${last.id}`;
-        break;
-      }
-      attempts++;
-    }
-    if (attempts >= 30) repoOut.textContent = `Repo agent task did not complete within polling window (${attempts * 1.2}s). Check Tasks screen for status.`;
-  } catch (e) {
-    repoOut.textContent = `⚠ ${String(e)}`;
-  } finally {
-    btn.disabled = false;
-  }
-};
-
-$("log-copy-btn").onclick = async () => {
-  const btn = $("log-copy-btn") as HTMLButtonElement;
-  try {
-    const lines = await invoke<string[]>("get_logs", { id: "llama-router" });
-    lastRouterLog = lines.join("\n");
+      `ports=${s.ports.map((p) => `${p.port}:${p.online ? "up" : "down"}`).join(",")}` +
+      (s.dirty_sample.length ? `\ndirty_sample=${s.dirty_sample.join(", ")}` : "") +
+      "\n\n"
+    );
   } catch {
-    /* fall back to visible text */
+    return "";
   }
-  await copyText(lastRouterLog || logsEl.textContent || "", btn);
-};
+}
 
-$("repo-copy-btn").onclick = async () => {
-  const btn = $("repo-copy-btn") as HTMLButtonElement;
-  const repo = repoSelect.selectedOptions[0]?.textContent ?? repoSelect.value;
-  await copyText(`Repo Agent output (${repo}):\n${repoOut.textContent || ""}`, btn);
-};
+function updateAssistantStatus() {
+  if (!assistantStatus) return;
+  const hasRepo = Boolean(assistantRepoSelect?.value);
+  const repo = assistantRepoSelect?.selectedOptions[0]?.textContent ?? "";
+  const model = assistantModelSelect?.value ?? "local-auto";
+  assistantStatus.textContent = hasRepo ? `repo: ${repo} · ${model}` : `model: ${model} · no repo selected`;
+}
 
-void loadRepos();
+function appendAssistantBubble(role: "user" | "assistant", text: string, isError = false) {
+  const host = assistantMessages();
+  if (!host) return;
+  const row = document.createElement("div");
+  row.className = role === "user" ? "message user-message" : "message bot-message";
+  const avatar = document.createElement("div");
+  avatar.className = "avatar";
+  avatar.textContent = role === "user" ? "🧑" : "🤖";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  const p = document.createElement("p");
+  if (isError) p.style.color = "var(--lsms-danger, #ff453a)";
+  p.textContent = text;
+  bubble.appendChild(p);
+  row.appendChild(avatar);
+  row.appendChild(bubble);
+  host.appendChild(row);
+  host.scrollTop = host.scrollHeight;
+}
+
+async function sendAssistantMessage() {
+  if (assistantSending || !assistantInput) return;
+  const text = assistantInput.value.trim();
+  if (!text) return;
+  assistantSending = true;
+  if (assistantSend) assistantSend.disabled = true;
+  appendAssistantBubble("user", text);
+  assistantInput.value = "";
+  chatHistory.push({ role: "user", content: text });
+  const model = assistantModelSelect?.value || "local-auto";
+  const context = await assistantRepoContext();
+  const messages = [
+    {
+      role: "system",
+      content:
+        context +
+        "You are the local-server AI Assistant: concise, repo-aware, honest about uncertainty. Cite paths you reason about.",
+    },
+    ...chatHistory.slice(-16),
+  ];
+  try {
+    const res = await fetch("http://127.0.0.1:8090/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages, max_tokens: 1024, stream: false }),
+    });
+    const d = await res.json();
+    const reply: string =
+      d?.choices?.[0]?.message?.content?.trim() ||
+      d?.error?.message ||
+      `(empty response, HTTP ${res.status})`;
+    chatHistory.push({ role: "assistant", content: reply });
+    appendAssistantBubble("assistant", reply, Boolean(d?.error));
+  } catch (e) {
+    appendAssistantBubble("assistant", `⚠ ${String(e)} — is the gateway running on :8090?`, true);
+  } finally {
+    assistantSending = false;
+    if (assistantSend) assistantSend.disabled = false;
+    assistantInput.focus();
+    updateAssistantStatus();
+  }
+}
+
+function initAssistant() {
+  if (assistantModelSelect) {
+    assistantModelSelect.innerHTML = "";
+    for (const [id, label] of ASSISTANT_MODELS) {
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = label;
+      assistantModelSelect.appendChild(opt);
+    }
+  }
+  if (assistantRepoSelect) {
+    void (async () => {
+      try {
+        const repos = await invoke<RepoInfo[]>("list_repos");
+        assistantRepoSelect.innerHTML = "";
+        if (repos.length === 0) {
+          assistantRepoSelect.innerHTML = '<option value="">No repos configured</option>';
+        } else {
+          for (const r of repos) {
+            const opt = document.createElement("option");
+            opt.value = r.id;
+            opt.textContent = r.name;
+            opt.title = `${r.path}\n${r.description}`;
+            assistantRepoSelect.appendChild(opt);
+          }
+        }
+      } catch {
+        assistantRepoSelect.innerHTML = '<option value="">Repos unavailable</option>';
+      }
+      updateAssistantStatus();
+    })();
+  }
+  assistantModelSelect?.addEventListener("change", updateAssistantStatus);
+  assistantRepoSelect?.addEventListener("change", updateAssistantStatus);
+  assistantSend?.addEventListener("click", () => void sendAssistantMessage());
+  assistantInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendAssistantMessage();
+    }
+  });
+  document.querySelector<HTMLButtonElement>(".new-chat-btn")?.addEventListener("click", () => {
+    chatHistory = [];
+    const host = assistantMessages();
+    if (host) {
+      host.innerHTML = "";
+      const row = document.createElement("div");
+      row.className = "message bot-message";
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = "🤖";
+      const bubble = document.createElement("div");
+      bubble.className = "bubble";
+      const p = document.createElement("p");
+      p.textContent = "New conversation started. Ask about a repo, a port, or a failing service.";
+      bubble.appendChild(p);
+      row.appendChild(avatar);
+      row.appendChild(bubble);
+      host.appendChild(row);
+    }
+    updateAssistantStatus();
+    assistantInput?.focus();
+  });
+  updateAssistantStatus();
+}
+
 
 const taskRunBtn = $("task-run") as HTMLButtonElement;
 taskRunBtn.onclick = async () => {
@@ -2131,6 +2165,7 @@ function renderSettings(state: RouterState) {
 initScreens();
 initPalette();
 initAppearance();
+initAssistant();
 
 setInterval(refresh, 2000);
 // Always open at the top (WKWebView may restore prior scroll position

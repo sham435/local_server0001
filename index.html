@@ -106,6 +106,11 @@
             <div class="dim" style="font-size:11.5px">Permanent gateway — agents keep this URL when providers/models change. :8080/:11434 are internal upstreams.</div>
             <div id="hub-clients"><div class="dim">Detecting agents…</div></div>
           </section>
+          <section class="card">
+            <h2>Agent Registry <small>profiles with roles, skills and permissions</small></h2>
+            <div class="dim" style="font-size:11.5px">Loaded from config/agent-profiles.json (bundled fallback when the app runs outside the repo).</div>
+            <div id="profile-list" class="dim" style="margin-top:8px; max-height:400px; overflow-y:auto"></div>
+          </section>
         </section>
 
         <section class="screen" id="screen-performance" role="tabpanel" aria-label="Performance">
@@ -205,19 +210,6 @@
               ></textarea>
               <button id="composer-send" class="send-btn">Send</button>
             </div>
-          </section>
-          <!-- Agent Registry screen (M28) -->
-          <section class="screen" id="screen-agent-registry" role="tabpanel" aria-label="Agent Registry">
-            <section class="card">
-              <h2>Agent Registry <small>profiles with roles, skills and permissions</small></h2>
-              <div class="dim" style="font-size:11.5px">Load profiles from config and assign to missions.</div>
-              <div class="row" style="margin-top:12px">
-                <button id="profile-new" class="ghost">New Profile</button>
-                <button id="profile-import" class="ghost">Import</button>
-                <button id="profile-export" class="ghost">Export</button>
-              </div>
-              <div id="profile-list" class="dim" style="margin-top:8px; max-height:400px; overflow-y:auto"></div>
-            </section>
           </section>
           <section class="card">
             <h2>Collective intelligence <small>capability of the assistant · one task, many local models</small></h2>

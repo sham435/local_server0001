@@ -998,7 +998,7 @@
       }
     },
     "agentProfiles": {
-      "$ref": "config/agent-profiles.json"
+      "$ref": "config/agent-profiles.schema.json"
     },
     "taskTransitions": {
       "description": "Allowed status transitions (enforced by can_transition in model.rs). Terminal states have no outgoing transitions.",
