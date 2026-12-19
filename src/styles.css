@@ -491,6 +491,35 @@ footer {
 #palette-list button.first {
   background: rgba(255, 255, 255, 0.12);
 }
+#profile-editor {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 10vh;
+  z-index: 70;
+}
+#profile-editor[hidden] {
+  display: none;
+}
+.profile-editor-box {
+  width: min(760px, 94vw);
+}
+#profile-editor-json {
+  width: 100%;
+  min-height: 320px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #f5f5f7;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  padding: 8px;
+  resize: vertical;
+  box-sizing: border-box;
+}
 
 /* ---------------------------------------------------------------------------
    Stage G (P0 task): macOS-native toolbar tabs + semantic appearance tokens.

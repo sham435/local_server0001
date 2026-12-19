@@ -822,49 +822,646 @@ pub(crate) fn load_agent_profiles(path: &Path) -> Result<Vec<AgentProfile>, Stri
         Ok(t) => t,
         Err(_) => EMBEDDED_AGENT_PROFILES.to_string(),
     };
-    let f: AgentProfilesFile = serde_json::from_str(&text).map_err(|e| format!("parse {}: {e}", path.display()))?;
-    let mut profiles = Vec::new();
-    for p in &f.profiles {
-        validate_agent_profile(p)?;
-        profiles.push(p.clone());
-    }
-    Ok(profiles)
+    let f = parse_profiles_file(&text, &path.display().to_string())?;
+    Ok(f.profiles)
 }
 
 /// Full agent-profiles.json container.
-#[derive(Debug, Deserialize)]
-struct AgentProfilesFile {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AgentProfilesFile {
+    #[serde(default = "default_profiles_version")]
     pub(crate) version: String,
     pub(crate) profiles: Vec<AgentProfile>,
 }
 
-/// Register a task against a profile's permission gate.
-/// Returns whether the profile authorizes the requested action.
+fn default_profiles_version() -> String {
+    "1.0.0".to_string()
+}
+
+/// Validate a profile set: every profile passes schema validation and ids
+/// are unique (a duplicate id would make permission lookups ambiguous).
+pub(crate) fn validate_agent_profile_set(profiles: &[AgentProfile]) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    for p in profiles {
+        validate_agent_profile(p)?;
+        if !seen.insert(p.id.as_str()) {
+            return Err(format!("duplicate agent profile id '{}'", p.id));
+        }
+    }
+    Ok(())
+}
+
+fn parse_profiles_file(text: &str, origin: &str) -> Result<AgentProfilesFile, String> {
+    let f: AgentProfilesFile =
+        serde_json::from_str(text).map_err(|e| format!("parse {origin}: {e}"))?;
+    validate_agent_profile_set(&f.profiles)?;
+    Ok(f)
+}
+
+/// Atomic write: temp file in the same directory, fsync, rename over target.
+/// A crash can never leave a half-written registry or mission store.
+pub(crate) fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("no parent directory for {}", path.display()))?;
+    std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    let tmp = parent.join(format!(
+        ".{}.tmp-{}",
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+        std::process::id()
+    ));
+    let attempt = || -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(content.as_bytes())?;
+        f.sync_all()
+    };
+    if let Err(e) = attempt() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", tmp.display()));
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("rename {} -> {}: {e}", tmp.display(), path.display())
+    })
+}
+
+/// Load the raw container from an existing file. Write paths use this so a
+/// corrupt registry is surfaced and never silently replaced by defaults.
+pub(crate) fn read_agent_profiles_file(path: &Path) -> Result<AgentProfilesFile, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    parse_profiles_file(&text, &path.display().to_string())
+}
+
+fn write_agent_profiles_file(path: &Path, f: &AgentProfilesFile) -> Result<(), String> {
+    validate_agent_profile_set(&f.profiles)?;
+    let json = serde_json::to_string_pretty(f).map_err(|e| format!("serialize profiles: {e}"))?;
+    write_atomic(path, &format!("{json}\n"))
+}
+
+/// Create or update a profile by id (upsert). A corrupt existing registry is
+/// refused rather than overwritten.
+pub(crate) fn save_agent_profile_to(
+    path: &Path,
+    profile: AgentProfile,
+) -> Result<Vec<AgentProfile>, String> {
+    validate_agent_profile(&profile)?;
+    let mut f = if path.exists() {
+        read_agent_profiles_file(path)?
+    } else {
+        AgentProfilesFile {
+            version: default_profiles_version(),
+            profiles: Vec::new(),
+        }
+    };
+    match f.profiles.iter_mut().find(|p| p.id == profile.id) {
+        Some(existing) => *existing = profile,
+        None => f.profiles.push(profile),
+    }
+    write_agent_profiles_file(path, &f)?;
+    Ok(f.profiles)
+}
+
+pub(crate) fn delete_agent_profile_from(
+    path: &Path,
+    id: &str,
+) -> Result<Vec<AgentProfile>, String> {
+    if id.is_empty() {
+        return Err("profile id must not be empty".to_string());
+    }
+    let mut f = read_agent_profiles_file(path)?;
+    let before = f.profiles.len();
+    f.profiles.retain(|p| p.id != id);
+    if f.profiles.len() == before {
+        return Err(format!("unknown agent profile '{id}'"));
+    }
+    write_agent_profiles_file(path, &f)?;
+    Ok(f.profiles)
+}
+
+/// Replace the registry from imported JSON (full container or bare array of
+/// profiles). The whole set is validated before anything is written.
+pub(crate) fn import_agent_profiles_to(
+    path: &Path,
+    json: &str,
+) -> Result<Vec<AgentProfile>, String> {
+    let text = json.trim();
+    let f = if text.starts_with('[') {
+        let profiles: Vec<AgentProfile> =
+            serde_json::from_str(text).map_err(|e| format!("parse import: {e}"))?;
+        AgentProfilesFile {
+            version: default_profiles_version(),
+            profiles,
+        }
+    } else {
+        parse_profiles_file(text, "import")?
+    };
+    if f.profiles.is_empty() {
+        return Err("import must contain at least one profile".to_string());
+    }
+    validate_agent_profile_set(&f.profiles)?;
+    write_agent_profiles_file(path, &f)?;
+    Ok(f.profiles)
+}
+
+/// Pretty JSON container for export; falls back to the bundled embedded
+/// default set when no registry file exists yet.
+pub(crate) fn export_agent_profiles_from(path: &Path) -> Result<String, String> {
+    let f = if path.exists() {
+        read_agent_profiles_file(path)?
+    } else {
+        parse_profiles_file(EMBEDDED_AGENT_PROFILES, "embedded")?
+    };
+    serde_json::to_string_pretty(&f).map_err(|e| format!("serialize profiles: {e}"))
+}
+
+/// Register a task against a profile's permission gate. Deny-by-default:
+/// an action passes only when the profile's role or allowlist explicitly
+/// authorizes it and the deny list does not veto it.
 pub(crate) fn profile_allows_action(
     profile: &AgentProfile,
     action: &str,
 ) -> bool {
+    let allowed = &profile.permissions.tools.allowed;
+    let denied = &profile.permissions.tools.denied;
     match action {
-        "filesystem:read" => true,
+        "filesystem:read" => {
+            !profile.permissions.filesystem.basePath.is_empty()
+                || !profile.permissions.filesystem.readOnly
+        }
         "filesystem:write" => {
-            // Write allowed if not read-only or basePath matches
             !profile.permissions.filesystem.readOnly
-                || profile.permissions.filesystem.basePath != ""
+                && !profile.permissions.filesystem.basePath.is_empty()
         }
         "tools:execute" => {
-            // Execute allowed if tool in allowed list (or not denied)
-            let allowed = &profile.permissions.tools.allowed;
-            let denied = &profile.permissions.tools.denied;
-            if !allowed.is_empty() {
-                allowed.iter().any(|a| a == "execute") || denied.iter().any(|d| d == "execute")
-            } else {
-                !denied.iter().any(|d| d == "execute")
+            !denied.iter().any(|d| d == "execute")
+                && allowed.iter().any(|a| a == "execute")
+        }
+        "tasks:submit" => matches!(profile.role.as_str(), "coder" | "planner"),
+        "tasks:approve" => profile.role == "release-agent",
+        other => match other.strip_prefix("tool:") {
+            Some(tool) => {
+                !tool.is_empty()
+                    && !denied.iter().any(|d| d == tool)
+                    && allowed.iter().any(|a| a == tool)
+            }
+            None => false,
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M29 PEV (Plan → Execute → Verify) Mission Engine (D-061) — durable state
+// machine. A mission retains its plan, acceptance criteria, agent assignments,
+// events, artifacts, approvals and verification evidence. Completion is gated
+// on passing acceptance verifications: a successful agent response alone is
+// never evidence that a mission is done.
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum MissionState {
+    Created,
+    Planning,
+    AwaitingApproval,
+    Executing,
+    Verifying,
+    Completed,
+    Failed,
+    Blocked,
+    Cancelled,
+    RetryPending,
+}
+
+impl MissionState {
+    pub(crate) fn as_str(&self) -> &'static str {
+        match self {
+            MissionState::Created => "CREATED",
+            MissionState::Planning => "PLANNING",
+            MissionState::AwaitingApproval => "AWAITING_APPROVAL",
+            MissionState::Executing => "EXECUTING",
+            MissionState::Verifying => "VERIFYING",
+            MissionState::Completed => "COMPLETED",
+            MissionState::Failed => "FAILED",
+            MissionState::Blocked => "BLOCKED",
+            MissionState::Cancelled => "CANCELLED",
+            MissionState::RetryPending => "RETRY_PENDING",
+        }
+    }
+
+    pub(crate) fn is_terminal(&self) -> bool {
+        matches!(self, MissionState::Completed | MissionState::Cancelled)
+    }
+}
+
+fn mission_step_pending() -> String {
+    "pending".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionStep {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) profile: String,
+    #[serde(default)]
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) service: String,
+    #[serde(default)]
+    pub(crate) prompt: String,
+    #[serde(default)]
+    pub(crate) acceptance: Vec<String>,
+    #[serde(default = "mission_step_pending")]
+    pub(crate) status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionPlan {
+    #[serde(default)]
+    pub(crate) summary: String,
+    #[serde(default)]
+    pub(crate) steps: Vec<MissionStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionEvent {
+    pub(crate) at: u64,
+    pub(crate) kind: String,
+    pub(crate) detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionArtifact {
+    pub(crate) at: u64,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionApproval {
+    pub(crate) at: u64,
+    pub(crate) by: String,
+    pub(crate) decision: String,
+    #[serde(default)]
+    pub(crate) note: String,
+    pub(crate) plan_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct MissionVerification {
+    pub(crate) at: u64,
+    pub(crate) criterion: String,
+    pub(crate) test: String,
+    pub(crate) status: String,
+    #[serde(default)]
+    pub(crate) evidence: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub(crate) struct Mission {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    #[serde(default)]
+    pub(crate) description: String,
+    pub(crate) state: MissionState,
+    pub(crate) created_at: u64,
+    pub(crate) updated_at: u64,
+    #[serde(default)]
+    pub(crate) plan: Option<MissionPlan>,
+    #[serde(default)]
+    pub(crate) acceptance_criteria: Vec<String>,
+    /// Agent profile ids assigned to this mission.
+    #[serde(default)]
+    pub(crate) assignments: Vec<String>,
+    #[serde(default)]
+    pub(crate) events: Vec<MissionEvent>,
+    #[serde(default)]
+    pub(crate) artifacts: Vec<MissionArtifact>,
+    #[serde(default)]
+    pub(crate) approvals: Vec<MissionApproval>,
+    #[serde(default)]
+    pub(crate) verifications: Vec<MissionVerification>,
+    #[serde(default)]
+    pub(crate) last_error: String,
+}
+
+const MAX_MISSION_EVENTS: usize = 2000;
+const MAX_MISSION_ARTIFACTS: usize = 500;
+const MAX_MISSION_VERIFICATIONS: usize = 1000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct MissionStore {
+    #[serde(default = "default_profiles_version")]
+    pub(crate) version: String,
+    #[serde(default)]
+    pub(crate) missions: Vec<Mission>,
+}
+
+pub(crate) fn missions_store_default() -> MissionStore {
+    MissionStore {
+        version: default_profiles_version(),
+        missions: Vec::new(),
+    }
+}
+
+/// Deterministic hash of the canonical plan serialization. An approval is
+/// only valid for the exact plan that was reviewed: editing the plan
+/// invalidates prior approvals.
+pub(crate) fn mission_plan_hash(plan: &MissionPlan) -> String {
+    let canonical = serde_json::to_string(plan).unwrap_or_default();
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in canonical.as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("{h:016x}")
+}
+
+pub(crate) fn mission_transition_allowed(from: MissionState, to: MissionState) -> bool {
+    use MissionState::*;
+    matches!(
+        (from, to),
+        (Created, Planning)
+            | (Created, Cancelled)
+            | (Planning, AwaitingApproval)
+            | (Planning, Failed)
+            | (Planning, Cancelled)
+            | (AwaitingApproval, Executing)
+            | (AwaitingApproval, Planning)
+            | (AwaitingApproval, Blocked)
+            | (AwaitingApproval, Cancelled)
+            | (Executing, Verifying)
+            | (Executing, Failed)
+            | (Executing, Blocked)
+            | (Executing, RetryPending)
+            | (Executing, Cancelled)
+            | (Verifying, Completed)
+            | (Verifying, Failed)
+            | (Verifying, Blocked)
+            | (Verifying, RetryPending)
+            | (RetryPending, Executing)
+            | (RetryPending, Failed)
+            | (RetryPending, Cancelled)
+            | (Failed, RetryPending)
+            | (Failed, Cancelled)
+            | (Blocked, RetryPending)
+            | (Blocked, Cancelled)
+    )
+}
+
+/// Completion gate: every acceptance criterion must have verification
+/// evidence whose latest result is `passed`.
+pub(crate) fn mission_completion_gate(mission: &Mission) -> Result<(), String> {
+    if mission.acceptance_criteria.is_empty() {
+        return Err("mission has no acceptance criteria".to_string());
+    }
+    for criterion in &mission.acceptance_criteria {
+        let latest = mission
+            .verifications
+            .iter()
+            .rev()
+            .find(|v| &v.criterion == criterion);
+        match latest {
+            None => {
+                return Err(format!(
+                    "acceptance criterion '{criterion}' has no verification evidence"
+                ))
+            }
+            Some(v) if v.status != "passed" => {
+                return Err(format!(
+                    "acceptance criterion '{criterion}' latest verification is '{}' (requires 'passed')",
+                    v.status
+                ))
+            }
+            Some(v) if v.test.trim().is_empty() => {
+                return Err(format!(
+                    "acceptance criterion '{criterion}' passed without naming the test executed"
+                ))
+            }
+            Some(_) => {}
+        }
+    }
+    if let Some(plan) = &mission.plan {
+        for step in &plan.steps {
+            if step.status == "failed" {
+                return Err(format!("plan step '{}' is failed", step.id));
             }
         }
-        "tasks:submit" => profile.role == "coder" || profile.role == "planner",
-        "tasks:approve" => profile.role == "release-agent" || profile.role == "admin",
-        _ => false,
     }
+    Ok(())
+}
+
+/// Gate a transition against mission context (state machine + approval hash
+/// + verification evidence). Pure function; returns the event note suffix.
+pub(crate) fn mission_validate_transition(mission: &Mission, to: MissionState) -> Result<(), String> {
+    let from = mission.state;
+    if from == to {
+        return Err(format!("mission is already {}", to.as_str()));
+    }
+    if !mission_transition_allowed(from, to) {
+        return Err(format!(
+            "invalid mission transition {} -> {}",
+            from.as_str(),
+            to.as_str()
+        ));
+    }
+    match (from, to) {
+        (MissionState::Planning, MissionState::AwaitingApproval) => {
+            let plan = mission
+                .plan
+                .as_ref()
+                .ok_or_else(|| "cannot await approval without a plan".to_string())?;
+            if plan.steps.is_empty() {
+                return Err("plan must contain at least one step".to_string());
+            }
+            if mission.acceptance_criteria.is_empty() {
+                return Err("mission must define acceptance criteria".to_string());
+            }
+            for s in &plan.steps {
+                if s.id.trim().is_empty() || s.title.trim().is_empty() {
+                    return Err("every plan step needs an id and title".to_string());
+                }
+            }
+        }
+        (MissionState::AwaitingApproval, MissionState::Executing)
+        | (MissionState::RetryPending, MissionState::Executing) => {
+            let plan = mission
+                .plan
+                .as_ref()
+                .ok_or_else(|| "cannot execute without a plan".to_string())?;
+            let hash = mission_plan_hash(plan);
+            let approved = mission
+                .approvals
+                .iter()
+                .rev()
+                .any(|a| a.decision == "approved" && a.plan_hash == hash);
+            if !approved {
+                return Err(format!(
+                    "executing requires an approval matching plan hash {hash}"
+                ));
+            }
+        }
+        (MissionState::Verifying, MissionState::Completed) => {
+            mission_completion_gate(mission)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Apply a validated transition, updating timestamps and appending an event.
+pub(crate) fn mission_apply_transition(
+    mission: &mut Mission,
+    to: MissionState,
+    at: u64,
+    note: &str,
+) -> Result<(), String> {
+    mission_validate_transition(mission, to)?;
+    let from = mission.state;
+    mission.state = to;
+    mission.updated_at = at;
+    if to == MissionState::Failed || to == MissionState::Blocked {
+        mission.last_error = note.to_string();
+    } else if to == MissionState::Completed || to == MissionState::Cancelled {
+        mission.last_error.clear();
+    }
+    let detail = if note.trim().is_empty() {
+        format!("{} -> {}", from.as_str(), to.as_str())
+    } else {
+        format!("{} -> {}: {}", from.as_str(), to.as_str(), note.trim())
+    };
+    mission_push_event(mission, at, "transition", detail)?;
+    Ok(())
+}
+
+pub(crate) fn mission_push_event(
+    mission: &mut Mission,
+    at: u64,
+    kind: &str,
+    detail: String,
+) -> Result<(), String> {
+    if kind.trim().is_empty() {
+        return Err("mission event kind must not be empty".to_string());
+    }
+    if mission.events.len() >= MAX_MISSION_EVENTS {
+        return Err(format!(
+            "mission {} event log is full ({MAX_MISSION_EVENTS})",
+            mission.id
+        ));
+    }
+    mission.events.push(MissionEvent {
+        at,
+        kind: kind.to_string(),
+        detail,
+    });
+    mission.updated_at = at;
+    Ok(())
+}
+
+pub(crate) fn mission_record_verification(
+    mission: &mut Mission,
+    verification: MissionVerification,
+) -> Result<(), String> {
+    if !matches!(verification.status.as_str(), "passed" | "failed" | "blocked") {
+        return Err(format!(
+            "verification status '{}' must be passed|failed|blocked",
+            verification.status
+        ));
+    }
+    if verification.criterion.trim().is_empty() || verification.test.trim().is_empty() {
+        return Err("verification requires a non-empty criterion and test name".to_string());
+    }
+    if mission.verifications.len() >= MAX_MISSION_VERIFICATIONS {
+        return Err(format!(
+            "mission {} verification log is full ({MAX_MISSION_VERIFICATIONS})",
+            mission.id
+        ));
+    }
+    let outcome = verification.status.clone();
+    let criterion = verification.criterion.clone();
+    let test = verification.test.clone();
+    let at = verification.at;
+    mission.verifications.push(verification);
+    mission.updated_at = at;
+    mission_push_event(
+        mission,
+        at,
+        "verification",
+        format!("[{outcome}] {criterion} — {test}"),
+    )
+}
+
+pub(crate) fn mission_record_approval(
+    mission: &mut Mission,
+    at: u64,
+    by: &str,
+    decision: &str,
+    note: &str,
+) -> Result<(), String> {
+    if mission.state != MissionState::AwaitingApproval {
+        return Err(format!(
+            "approvals are only accepted in AWAITING_APPROVAL (mission is {})",
+            mission.state.as_str()
+        ));
+    }
+    if !matches!(decision, "approved" | "rejected") {
+        return Err("approval decision must be 'approved' or 'rejected'".to_string());
+    }
+    if by.trim().is_empty() {
+        return Err("approval requires an approver identity".to_string());
+    }
+    let plan = mission
+        .plan
+        .as_ref()
+        .ok_or_else(|| "cannot approve a mission without a plan".to_string())?;
+    let hash = mission_plan_hash(plan);
+    mission.approvals.push(MissionApproval {
+        at,
+        by: by.to_string(),
+        decision: decision.to_string(),
+        note: note.to_string(),
+        plan_hash: hash.clone(),
+    });
+    mission.updated_at = at;
+    mission_push_event(
+        mission,
+        at,
+        "approval",
+        format!("{decision} by {by} (plan {hash}){}", if note.trim().is_empty() { String::new() } else { format!(": {}", note.trim()) }),
+    )
+}
+
+/// Load a mission store; a missing file starts empty, any parse/schema
+/// failure is surfaced (fail closed — corrupt evidence is never clobbered).
+pub(crate) fn load_missions_store(path: &Path) -> Result<MissionStore, String> {
+    match std::fs::read_to_string(path) {
+        Ok(t) => parse_missions_store(&t, &path.display().to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(missions_store_default()),
+        Err(e) => Err(format!("read {}: {e}", path.display())),
+    }
+}
+
+pub(crate) fn parse_missions_store(text: &str, origin: &str) -> Result<MissionStore, String> {
+    let store: MissionStore =
+        serde_json::from_str(text).map_err(|e| format!("parse {origin}: {e}"))?;
+    let mut ids = std::collections::HashSet::new();
+    for m in &store.missions {
+        if m.id.trim().is_empty() || !ids.insert(m.id.as_str()) {
+            return Err(format!("invalid or duplicate mission id '{}'", m.id));
+        }
+        if m.acceptance_criteria.iter().any(|c| c.trim().is_empty()) {
+            return Err(format!("mission {} has an empty acceptance criterion", m.id));
+        }
+    }
+    Ok(store)
+}
+
+pub(crate) fn save_missions_store(path: &Path, store: &MissionStore) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(store).map_err(|e| format!("serialize missions: {e}"))?;
+    write_atomic(path, &format!("{json}\n"))
 }
 
 // ---------------------------------------------------------------------------
@@ -1168,6 +1765,9 @@ pub(crate) fn role_for_token(tokens: &std::collections::HashMap<String, String>,
 pub(crate) fn role_allows(role: &str, action: &str) -> bool {
     match action {
         "read" => matches!(role, "viewer" | "operator" | "admin"),
+        "missions:read" => matches!(role, "viewer" | "operator" | "admin"),
+        "missions:write" => matches!(role, "operator" | "admin"),
+        "missions:approve" => role == "admin",
         "tasks:submit" | "tasks:cancel" => matches!(role, "operator" | "admin"),
         "watchdog:dismiss" => matches!(role, "operator" | "admin"),
         "services:toggle" | "wired:apply" | "optimizer:configure" => role == "admin",
@@ -2379,5 +2979,311 @@ mod tests {
         let missing = std::env::temp_dir().join("lsms-definitely-missing-agent-profiles.json");
         let profiles = load_agent_profiles(&missing).expect("missing file must fall back to embedded profiles");
         assert_eq!(profiles.len(), 5);
+    }
+
+    fn embedded_profiles() -> Vec<AgentProfile> {
+        load_agent_profiles(Path::new("/nonexistent/lsms-test-agent-profiles.json")).unwrap()
+    }
+
+    fn profile_with_role(role: &str) -> AgentProfile {
+        embedded_profiles()
+            .into_iter()
+            .find(|p| p.role == role)
+            .unwrap_or_else(|| panic!("missing embedded profile role {role}"))
+    }
+
+    #[test]
+    fn profile_gate_is_deny_by_default() {
+        let planner = profile_with_role("planner");
+        let coder = profile_with_role("coder");
+        let tester = profile_with_role("tester");
+        let reviewer = profile_with_role("reviewer");
+        let release = profile_with_role("release-agent");
+
+        // Filesystem: read for all scoped profiles, write only when not read-only.
+        assert!(profile_allows_action(&planner, "filesystem:read"));
+        assert!(!profile_allows_action(&planner, "filesystem:write"));
+        assert!(!profile_allows_action(&reviewer, "filesystem:write"));
+        assert!(profile_allows_action(&coder, "filesystem:write"));
+
+        // Tool execution must be explicitly allowlisted and never denied.
+        assert!(!profile_allows_action(&planner, "tools:execute"));
+        assert!(profile_allows_action(&coder, "tools:execute"));
+        assert!(profile_allows_action(&planner, "tool:read_file"));
+        assert!(profile_allows_action(&coder, "tool:write_file"));
+        assert!(!profile_allows_action(&planner, "tool:write_file"));
+
+        // Task roles: only planner/coder submit; only release-agent approves.
+        assert!(profile_allows_action(&planner, "tasks:submit"));
+        assert!(profile_allows_action(&coder, "tasks:submit"));
+        assert!(!profile_allows_action(&tester, "tasks:submit"));
+        assert!(!profile_allows_action(&reviewer, "tasks:submit"));
+        assert!(!profile_allows_action(&coder, "tasks:approve"));
+        assert!(profile_allows_action(&release, "tasks:approve"));
+
+        // Unknown actions and unknown tools are denied.
+        assert!(!profile_allows_action(&coder, "bogus:action"));
+        assert!(!profile_allows_action(&planner, "tool:nope"));
+        assert!(!profile_allows_action(&planner, ""));
+    }
+
+    #[test]
+    fn profile_save_update_delete_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("lsms-profiles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("agent-profiles.json");
+
+        let mut coder = profile_with_role("coder");
+        save_agent_profile_to(&path, coder.clone()).expect("create");
+        assert_eq!(read_agent_profiles_file(&path).unwrap().profiles.len(), 1);
+
+        // Update in place (same id must not duplicate).
+        coder.name = "Coder Two".to_string();
+        let after = save_agent_profile_to(&path, coder.clone()).expect("update");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].name, "Coder Two");
+
+        // Invalid profile is rejected without touching the file.
+        let mut bad = coder.clone();
+        bad.role = "admin".to_string();
+        assert!(save_agent_profile_to(&path, bad).is_err());
+        assert_eq!(read_agent_profiles_file(&path).unwrap().profiles.len(), 1);
+
+        // Delete removes only the requested id.
+        let left = delete_agent_profile_from(&path, &coder.id).expect("delete");
+        assert!(left.is_empty());
+        assert!(delete_agent_profile_from(&path, &coder.id).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_import_and_corrupt_registry_fail_closed() {
+        let dir = std::env::temp_dir().join(format!("lsms-profiles-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("agent-profiles.json");
+
+        // Import full container.
+        let export = export_agent_profiles_from(&path).expect("export falls back to embedded");
+        let imported = import_agent_profiles_to(&path, &export).expect("import container");
+        assert_eq!(imported.len(), 5);
+
+        // Duplicate ids and invalid JSON are refused, prior file preserved.
+        let dup = r#"{"version":"1.0.0","profiles":[
+            {"id":"a","name":"A","role":"coder","modelPreferences":[],"permissions":{"filesystem":{"basePath":"/tmp","readOnly":false},"tools":{"allowed":[],"denied":[]},"execution":{"timeoutSeconds":10}},"contextPolicy":{},"lifecycle":{},"auditIdentity":{"name":"a"},"createdAt":"","updatedAt":""},
+            {"id":"a","name":"B","role":"coder","modelPreferences":[],"permissions":{"filesystem":{"basePath":"/tmp","readOnly":false},"tools":{"allowed":[],"denied":[]},"execution":{"timeoutSeconds":10}},"contextPolicy":{},"lifecycle":{},"auditIdentity":{"name":"b"},"createdAt":"","updatedAt":""}
+        ]}"#;
+        assert!(import_agent_profiles_to(&path, dup).is_err());
+        assert_eq!(read_agent_profiles_file(&path).unwrap().profiles.len(), 5);
+        assert!(import_agent_profiles_to(&path, "[]").is_err());
+        assert!(import_agent_profiles_to(&path, "{not json").is_err());
+
+        // A corrupt registry is surfaced and never silently overwritten.
+        std::fs::write(&path, "{corrupt").unwrap();
+        assert!(read_agent_profiles_file(&path).is_err());
+        assert!(save_agent_profile_to(&path, profile_with_role("coder")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{corrupt");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sample_plan() -> MissionPlan {
+        MissionPlan {
+            summary: "Plan".to_string(),
+            steps: vec![MissionStep {
+                id: "s1".to_string(),
+                title: "Implement".to_string(),
+                profile: "coder-1".to_string(),
+                model: "qwen4-35b".to_string(),
+                service: "llama-router".to_string(),
+                prompt: "do it".to_string(),
+                acceptance: vec!["unit tests pass".to_string()],
+                status: "pending".to_string(),
+            }],
+        }
+    }
+
+    fn sample_mission() -> Mission {
+        Mission {
+            id: "m-1".to_string(),
+            title: "Mission".to_string(),
+            description: "desc".to_string(),
+            state: MissionState::Created,
+            created_at: 100,
+            updated_at: 100,
+            plan: None,
+            acceptance_criteria: vec!["cargo test passes".to_string()],
+            assignments: vec!["coder-1".to_string()],
+            events: Vec::new(),
+            artifacts: Vec::new(),
+            approvals: Vec::new(),
+            verifications: Vec::new(),
+            last_error: String::new(),
+        }
+    }
+
+    #[test]
+    fn mission_state_machine_matrix() {
+        use MissionState::*;
+        assert!(mission_transition_allowed(Created, Planning));
+        assert!(mission_transition_allowed(Planning, AwaitingApproval));
+        assert!(mission_transition_allowed(AwaitingApproval, Executing));
+        assert!(mission_transition_allowed(Executing, Verifying));
+        assert!(mission_transition_allowed(Verifying, Completed));
+        assert!(mission_transition_allowed(Failed, RetryPending));
+        assert!(mission_transition_allowed(Blocked, RetryPending));
+        assert!(mission_transition_allowed(RetryPending, Executing));
+
+        // No skipping gates.
+        assert!(!mission_transition_allowed(Created, Executing));
+        assert!(!mission_transition_allowed(Created, Completed));
+        assert!(!mission_transition_allowed(Planning, Executing));
+        assert!(!mission_transition_allowed(AwaitingApproval, Completed));
+        assert!(!mission_transition_allowed(Executing, Completed));
+        assert!(!mission_transition_allowed(Verifying, Executing));
+        // Terminal states stay terminal.
+        assert!(Completed.is_terminal());
+        assert!(Cancelled.is_terminal());
+        for to in [
+            Created, Planning, AwaitingApproval, Executing, Verifying, Failed, Blocked,
+            Cancelled, RetryPending,
+        ] {
+            assert!(!mission_transition_allowed(Completed, to));
+            assert!(!mission_transition_allowed(Cancelled, to));
+        }
+    }
+
+    #[test]
+    fn mission_requires_matching_approval_and_passing_verification() {
+        let mut m = sample_mission();
+        // CREATED -> PLANNING
+        mission_apply_transition(&mut m, MissionState::Planning, 101, "start").unwrap();
+        // Awaiting approval requires a non-empty plan.
+        assert!(mission_apply_transition(&mut m, MissionState::AwaitingApproval, 102, "").is_err());
+        m.plan = Some(sample_plan());
+        mission_apply_transition(&mut m, MissionState::AwaitingApproval, 103, "plan ready").unwrap();
+        // Executing without approval is refused.
+        assert!(m.state == MissionState::AwaitingApproval);
+        assert!(mission_apply_transition(&mut m, MissionState::Executing, 104, "").is_err());
+
+        // Rejected approval does not unlock execution.
+        mission_record_approval(&mut m, 105, "release-1", "rejected", "not yet").unwrap();
+        assert!(mission_apply_transition(&mut m, MissionState::Executing, 106, "").is_err());
+
+        // Approved for this exact plan unlocks execution.
+        mission_record_approval(&mut m, 107, "release-1", "approved", "ship it").unwrap();
+        mission_apply_transition(&mut m, MissionState::Executing, 108, "go").unwrap();
+
+        // Outcome records are preserved as evidence even before verification.
+        mission_push_event(&mut m, 109, "agent", "agent returned 200 OK".to_string()).unwrap();
+        mission_record_verification(
+            &mut m,
+            MissionVerification {
+                at: 110,
+                criterion: "cargo test passes".to_string(),
+                test: "cargo test".to_string(),
+                status: "failed".to_string(),
+                evidence: "1 failed".to_string(),
+            },
+        )
+        .unwrap();
+        mission_record_verification(
+            &mut m,
+            MissionVerification {
+                at: 111,
+                criterion: "some other criterion".to_string(),
+                test: "none".to_string(),
+                status: "passed".to_string(),
+                evidence: "".to_string(),
+            },
+        )
+        .unwrap();
+        mission_apply_transition(&mut m, MissionState::Verifying, 112, "verify").unwrap();
+        // A successful agent response / failed test cannot complete the mission.
+        let err = mission_apply_transition(&mut m, MissionState::Completed, 113, "").unwrap_err();
+        assert!(err.contains("cargo test passes"), "unexpected error: {err}");
+        assert_eq!(m.state, MissionState::Verifying);
+
+        // Passing verification for every criterion completes it.
+        mission_record_verification(
+            &mut m,
+            MissionVerification {
+                at: 114,
+                criterion: "cargo test passes".to_string(),
+                test: "cargo test".to_string(),
+                status: "passed".to_string(),
+                evidence: "25 passed".to_string(),
+            },
+        )
+        .unwrap();
+        mission_apply_transition(&mut m, MissionState::Completed, 115, "verified").unwrap();
+        assert!(m.state.is_terminal());
+        assert_eq!(m.events.len(), 11);
+        assert_eq!(m.approvals.len(), 2);
+        assert_eq!(m.verifications.len(), 3);
+        assert_eq!(m.artifacts.len(), 0);
+    }
+
+    #[test]
+    fn mission_plan_change_invalidates_approval_for_retry() {
+        let mut m = sample_mission();
+        m.state = MissionState::Planning;
+        m.plan = Some(sample_plan());
+        mission_apply_transition(&mut m, MissionState::AwaitingApproval, 10, "").unwrap();
+        mission_record_approval(&mut m, 11, "release-1", "approved", "").unwrap();
+        mission_apply_transition(&mut m, MissionState::Executing, 12, "").unwrap();
+        mission_apply_transition(&mut m, MissionState::Failed, 13, "boom").unwrap();
+        mission_apply_transition(&mut m, MissionState::RetryPending, 14, "").unwrap();
+
+        // Same plan hash: retry allowed.
+        assert!(mission_validate_transition(&m, MissionState::Executing).is_ok());
+
+        // Mutating the plan changes the hash: retry must go back for approval.
+        let mut changed = sample_plan();
+        changed.steps[0].prompt = "different approach".to_string();
+        assert_ne!(mission_plan_hash(&sample_plan()), mission_plan_hash(&changed));
+        m.plan = Some(changed);
+        assert!(mission_validate_transition(&m, MissionState::Executing).is_err());
+    }
+
+    #[test]
+    fn mission_store_roundtrip_and_corrupt_fails_closed() {
+        let dir = std::env::temp_dir().join(format!("lsms-missions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("missions.json");
+
+        // Missing file starts empty.
+        let mut store = load_missions_store(&path).unwrap();
+        assert!(store.missions.is_empty());
+        let mut m = sample_mission();
+        m.state = MissionState::Planning;
+        m.plan = Some(sample_plan());
+        m.artifacts.push(MissionArtifact {
+            at: 1,
+            name: "report.md".to_string(),
+            kind: "markdown".to_string(),
+            content: "evidence".to_string(),
+        });
+        store.missions.push(m);
+        save_missions_store(&path, &store).unwrap();
+
+        let reloaded = load_missions_store(&path).unwrap();
+        assert_eq!(reloaded.missions.len(), 1);
+        assert_eq!(reloaded.missions[0].plan.as_ref().unwrap().steps.len(), 1);
+        assert_eq!(reloaded.missions[0].artifacts[0].content, "evidence");
+
+        // Corrupt file surfaces an error and is not clobbered.
+        std::fs::write(&path, "{bad json").unwrap();
+        assert!(load_missions_store(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{bad json");
+
+        // Duplicate mission ids rejected.
+        let dup = r#"{"version":"1.0.0","missions":[
+            {"id":"m","title":"a","state":"CREATED","created_at":0,"updated_at":0,"acceptance_criteria":["x"]},
+            {"id":"m","title":"b","state":"CREATED","created_at":0,"updated_at":0,"acceptance_criteria":["x"]}
+        ]}"#;
+        assert!(parse_missions_store(dup, "test").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

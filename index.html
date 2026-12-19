@@ -108,7 +108,13 @@
           </section>
           <section class="card">
             <h2>Agent Registry <small>profiles with roles, skills and permissions</small></h2>
-            <div class="dim" style="font-size:11.5px">Loaded from config/agent-profiles.json (bundled fallback when the app runs outside the repo).</div>
+            <div class="dim" style="font-size:11.5px">Loaded from config/agent-profiles.json (bundled fallback when the app runs outside the repo). Writes are schema-validated and atomic.</div>
+            <div class="row" style="margin-top:8px" role="group" aria-label="Agent profile actions">
+              <button id="profile-new" class="ghost" title="Create a new agent profile">New Profile</button>
+              <button id="profile-import" class="ghost" title="Import profiles JSON (validated before write)">Import</button>
+              <button id="profile-export" class="ghost" title="Export all profiles JSON to clipboard">Export</button>
+              <span id="profile-msg" class="dim" style="font-size:11.5px" aria-live="polite"></span>
+            </div>
             <div id="profile-list" class="dim" style="margin-top:8px; max-height:400px; overflow-y:auto"></div>
           </section>
         </section>
@@ -265,6 +271,17 @@
       <div class="palette-box">
         <input id="palette-input" type="text" placeholder="Type a command… (screens, copy gateway, free memory…)" aria-label="Command palette input" autocomplete="off" />
         <div id="palette-list" role="listbox" aria-label="Matching commands"></div>
+      </div>
+    </div>
+    <div id="profile-editor" hidden role="dialog" aria-modal="true" aria-label="Agent profile editor">
+      <div class="palette-box profile-editor-box">
+        <div id="profile-editor-title" class="dim" style="margin-bottom:6px"></div>
+        <textarea id="profile-editor-json" spellcheck="false" aria-label="Profile JSON"></textarea>
+        <div class="row" style="margin-top:8px; align-items:center">
+          <button id="profile-editor-save">Save</button>
+          <button id="profile-editor-cancel" class="ghost">Cancel</button>
+          <span id="profile-editor-msg" class="dim" style="font-size:11.5px" aria-live="polite"></span>
+        </div>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

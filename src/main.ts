@@ -87,7 +87,7 @@ interface AgentProfile {
     execution: { maxConcurrent?: number; timeoutSeconds?: number; maxTokenBudget?: number; maxFanOut?: number };
   };
   contextPolicy: { isolateHistory?: boolean; maxHistoryTurns?: number; forgetOnComplete?: boolean };
-  lifecycle: { approvalRequired?: boolean; autoStart?: number; maxRetries?: number; retryBackoffSeconds?: number };
+  lifecycle: { approvalRequired?: boolean; autoStart?: boolean; maxRetries?: number; retryBackoffSeconds?: number };
   auditIdentity: { name: string; tags?: string[] };
   createdAt: string;
   updatedAt: string;
@@ -563,12 +563,13 @@ async function refreshAgentServers() {
 // Agent Registry (M28): load, display and manage agent profiles
 // ---------------------------------------------------------------------------
 
-async function refreshAgentProfiles() {
+async function refreshAgentProfiles(force = false) {
+  bindProfileToolbar();
   const list = $("profile-list");
-  if (!list || selectionWithin(list)) return;
+  if (!list || (!force && selectionWithin(list))) return;
   let profiles: AgentProfile[];
   try {
-    profiles = await invoke<AgentProfile[]>("load_agent_profiles", { path: "config/agent-profiles.json" });
+    profiles = await invoke<AgentProfile[]>("load_agent_profiles");
   } catch (e) {
     const msg = `⚠ Failed to load profiles: ${String(e)}`;
     if (list.dataset.sig !== msg) {
@@ -578,7 +579,7 @@ async function refreshAgentProfiles() {
     return;
   }
   const sig = JSON.stringify(profiles);
-  if (list.dataset.sig === sig) return; // unchanged — keep DOM (and focus) stable across polls
+  if (!force && list.dataset.sig === sig) return; // unchanged — keep DOM (and focus) stable across polls
   list.dataset.sig = sig;
   list.innerHTML = "";
   if (profiles.length === 0) {
@@ -601,15 +602,166 @@ async function refreshAgentProfiles() {
         )} · ${p.lifecycle.approvalRequired ? "approval required" : "auto-start"} · maxConcurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}
       </div>
       <div class="agent-actions">
-        <button class="ghost" title="View details">Details</button>
+        <button class="ghost" data-act="details" title="View profile details">Details</button>
+        <button class="ghost" data-act="edit" title="Edit this profile JSON">Edit</button>
+        <button class="ghost" data-act="delete" title="Delete this profile">Delete</button>
       </div>
     `;
     const actions = card.querySelector(".agent-actions");
-    actions?.addEventListener("click", () => {
-      alert(`Profile: ${p.name}\nRole: ${p.role}\nID: ${p.id}\nModels: ${p.modelPreferences.length} preferences\nApproval required: ${p.lifecycle.approvalRequired}\nMax concurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}`);
+    actions?.addEventListener("click", (ev) => {
+      const act = (ev.target as HTMLElement | null)?.dataset?.act;
+      if (act === "details") {
+        alert(`Profile: ${p.name}\nRole: ${p.role}\nID: ${p.id}\nRead-only FS: ${p.permissions.filesystem.readOnly ? "yes" : "no"}\nBase path: ${p.permissions.filesystem.basePath || "—"}\nAllowed tools: ${(p.permissions.tools.allowed ?? []).join(", ") || "—"}\nDenied tools: ${(p.permissions.tools.denied ?? []).join(", ") || "—"}\nApproval required: ${p.lifecycle.approvalRequired ? "yes" : "no"}\nMax concurrent: ${p.permissions.execution?.maxConcurrent ?? "—"}`);
+      } else if (act === "edit") {
+        openProfileEditor("edit", p);
+      } else if (act === "delete") {
+        void deleteProfile(p);
+      }
     });
     list.appendChild(card);
   }
+}
+
+function setProfileMsg(text: string) {
+  const m = $("profile-msg");
+  if (m) m.textContent = text;
+}
+
+type ProfileEditorMode = "new" | "edit" | "import";
+let profileEditorMode: ProfileEditorMode = "new";
+
+function profileTemplate(): AgentProfile {
+  const now = new Date().toISOString();
+  const id = `agent-${Date.now().toString(36)}`;
+  return {
+    id,
+    name: "New Agent",
+    role: "coder",
+    modelPreferences: [
+      { model: "qwen4-35b", harness: "llama-router", maxTokens: 8192, temperature: 0.2 },
+    ],
+    permissions: {
+      filesystem: {
+        basePath: "/Users/sham4/local-server",
+        readOnly: false,
+        allowedPatterns: ["**/*.rs", "**/*.ts", "**/*.md", "**/*.json"],
+        deniedPatterns: [".git/**", "node_modules/**", "target/**"],
+      },
+      tools: {
+        allowed: ["read_file", "write_file", "search", "list_dir", "execute"],
+        denied: ["network_access"],
+      },
+      execution: { maxConcurrent: 1, timeoutSeconds: 600, maxTokenBudget: 32000, maxFanOut: 1 },
+    },
+    contextPolicy: { isolateHistory: true, maxHistoryTurns: 40, forgetOnComplete: false },
+    lifecycle: { approvalRequired: true, autoStart: false, maxRetries: 1, retryBackoffSeconds: 30 },
+    auditIdentity: { name: "New Agent", tags: [] },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function openProfileEditor(mode: ProfileEditorMode, profile?: AgentProfile) {
+  const overlay = $("profile-editor") as HTMLElement | null;
+  const title = $("profile-editor-title");
+  const ta = $("profile-editor-json") as HTMLTextAreaElement | null;
+  const msg = $("profile-editor-msg");
+  if (!overlay || !title || !ta) return;
+  profileEditorMode = mode;
+  if (msg) msg.textContent = "";
+  if (mode === "import") {
+    title.textContent =
+      'Import agent profiles — paste the full JSON ({"version":"1.0.0","profiles":[…]} or a profile array). Every entry validates before the registry is atomically replaced.';
+    ta.value = "";
+  } else if (mode === "edit" && profile) {
+    title.textContent = `Edit profile '${profile.name}' (${profile.id}) — Save validates and writes atomically.`;
+    ta.value = JSON.stringify(profile, null, 2);
+  } else {
+    title.textContent =
+      "New agent profile — edit the template JSON, then Save (validated against the profile contract, written atomically).";
+    ta.value = JSON.stringify(profileTemplate(), null, 2);
+  }
+  overlay.hidden = false;
+  ta.focus();
+}
+
+function closeProfileEditor() {
+  const overlay = $("profile-editor") as HTMLElement | null;
+  if (overlay) overlay.hidden = true;
+}
+
+async function saveProfileEditor() {
+  const ta = $("profile-editor-json") as HTMLTextAreaElement | null;
+  const msg = $("profile-editor-msg");
+  const saveBtn = $("profile-editor-save") as HTMLButtonElement | null;
+  if (!ta) return;
+  const text = ta.value.trim();
+  if (saveBtn) saveBtn.disabled = true;
+  try {
+    let saved: AgentProfile[];
+    if (profileEditorMode === "import") {
+      saved = await invoke<AgentProfile[]>("import_agent_profiles", { json: text });
+    } else {
+      let obj: AgentProfile;
+      try {
+        obj = JSON.parse(text) as AgentProfile;
+      } catch (e) {
+        throw new Error(`Invalid JSON: ${String(e)}`);
+      }
+      obj.updatedAt = new Date().toISOString();
+      if (profileEditorMode === "new") {
+        obj.createdAt = obj.createdAt || new Date().toISOString();
+        if (!obj.id) obj.id = `agent-${Date.now().toString(36)}`;
+      }
+      saved = await invoke<AgentProfile[]>("save_agent_profile", { profile: obj });
+    }
+    closeProfileEditor();
+    setProfileMsg(`Saved — ${saved.length} profile(s) in registry`);
+    await refreshAgentProfiles(true);
+  } catch (e) {
+    if (msg) msg.textContent = `⚠ ${String(e)}`;
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+  }
+}
+
+async function deleteProfile(p: AgentProfile) {
+  if (!confirm(`Delete agent profile '${p.name}' (${p.id})?`)) return;
+  try {
+    const left = await invoke<AgentProfile[]>("delete_agent_profile", { id: p.id });
+    setProfileMsg(`Deleted '${p.name}' — ${left.length} profile(s) remain`);
+    await refreshAgentProfiles(true);
+  } catch (e) {
+    setProfileMsg(`⚠ Delete failed: ${String(e)}`);
+  }
+}
+
+let profileToolbarBound = false;
+function bindProfileToolbar() {
+  if (profileToolbarBound) return;
+  profileToolbarBound = true;
+  $("profile-new")?.addEventListener("click", () => openProfileEditor("new"));
+  $("profile-import")?.addEventListener("click", () => openProfileEditor("import"));
+  $("profile-export")?.addEventListener("click", async () => {
+    try {
+      const json = await invoke<string>("export_agent_profiles");
+      await navigator.clipboard.writeText(json);
+      const count =
+        ((JSON.parse(json) as { profiles?: unknown[] }).profiles ?? []).length;
+      setProfileMsg(`Exported ${count} profile(s) JSON to clipboard`);
+    } catch (e) {
+      setProfileMsg(`⚠ Export failed: ${String(e)}`);
+    }
+  });
+  $("profile-editor-save")?.addEventListener("click", () => void saveProfileEditor());
+  $("profile-editor-cancel")?.addEventListener("click", closeProfileEditor);
+  $("profile-editor")?.addEventListener("click", (ev) => {
+    if (ev.target === $("profile-editor")) closeProfileEditor();
+  });
+  document.addEventListener("keydown", (ev) => {
+    const overlay = $("profile-editor") as HTMLElement | null;
+    if (ev.key === "Escape" && overlay && !overlay.hidden) closeProfileEditor();
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1514,7 +1666,7 @@ taskRunBtn.onclick = async () => {
   const agent = ($("task-agent") as HTMLSelectElement).value;
   taskRunBtn.disabled = true;
   try {
-    await invoke("submit_task", { agent, service, model, prompt });
+    await invoke("submit_task", { agent, service, model, prompt, profile: null });
   } catch (e) {
     statusEl.textContent = `⚠ ${String(e).slice(0, 90)}`;
     statusEl.className = "off";

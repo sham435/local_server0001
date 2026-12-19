@@ -61,6 +61,7 @@ use model::{
     AgentServer, DebugCheck, DebugReport, HubClient, PortState, RepoDef, RepoInfo, RepoSnapshot,
     ServiceDef,
     ServiceStatus, TaskRecord, AgentProfile,
+    Mission, MissionPlan, MissionState, MissionVerification,
 };
 
 const HOST: &str = "127.0.0.1";
@@ -197,6 +198,12 @@ struct Inner {
     benchmarks_loaded: bool,
     /// PERF-12: inference outcome ring (in-memory, bounded 500).
     outcomes: VecDeque<ModelOutcome>,
+    /// M29: durable PEV missions (Application Support/missions.json).
+    missions: Vec<Mission>,
+    missions_loaded: bool,
+    /// Set when the mission store failed to parse: mutations are refused
+    /// until the file is repaired (evidence is never clobbered).
+    missions_corrupt: Option<String>,
 }
 
 struct ServerState(Arc<Mutex<Inner>>);
@@ -2412,9 +2419,599 @@ fn restart_agent_server(state: State<ServerState>, id: String) -> Result<AgentSe
     restart_agent_server_inner(&state, &id)
 }
 
+/// Resolve the writable agent-profile registry. Prefers an explicit env
+/// override, then the user's repo copy (works for the packaged app where
+/// the process CWD is not the repo), then cwd/exe-relative copies.
+fn resolve_agent_profiles_path() -> PathBuf {
+    if let Ok(p) = std::env::var("AGENT_PROFILES_JSON") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    let mut candidates: Vec<PathBuf> = vec![
+        home().join("local-server/config/agent-profiles.json"),
+        PathBuf::from("config/agent-profiles.json"),
+        PathBuf::from("../config/agent-profiles.json"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..10 {
+            if let Some(d) = &dir {
+                candidates.push(d.join("config/agent-profiles.json"));
+                dir = d.parent().map(|p| p.to_path_buf());
+            } else {
+                break;
+            }
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| home().join("local-server/config/agent-profiles.json"))
+}
+
+/// Resolve the acting agent profile for an action. With no explicit id the
+/// first profile (registry order) allowed by role/permission is used. Deny
+/// when the registry is corrupt or no profile allows the action.
+fn authorize_agent_action(profile_id: Option<&str>, action: &str) -> Result<AgentProfile, String> {
+    let profiles = model::load_agent_profiles(&resolve_agent_profiles_path())?;
+    let profile = match profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => profiles
+            .iter()
+            .find(|p| p.id == id)
+            .cloned()
+            .ok_or_else(|| format!("unknown agent profile '{id}'"))?,
+        None => profiles
+            .iter()
+            .find(|p| model::profile_allows_action(p, action))
+            .cloned()
+            .ok_or_else(|| format!("no agent profile is permitted to perform '{action}'"))?,
+    };
+    if !model::profile_allows_action(&profile, action) {
+        return Err(format!(
+            "agent profile '{}' (role {}) is not permitted to perform '{}'",
+            profile.name, profile.role, action
+        ));
+    }
+    Ok(profile)
+}
+
 #[tauri::command]
-fn load_agent_profiles(path: String) -> Result<Vec<AgentProfile>, String> {
-    model::load_agent_profiles(&Path::new(&path))
+fn load_agent_profiles(_path: Option<String>) -> Result<Vec<AgentProfile>, String> {
+    model::load_agent_profiles(&resolve_agent_profiles_path())
+}
+
+#[tauri::command]
+fn save_agent_profile(profile: AgentProfile) -> Result<Vec<AgentProfile>, String> {
+    model::save_agent_profile_to(&resolve_agent_profiles_path(), profile)
+}
+
+#[tauri::command]
+fn delete_agent_profile(id: String) -> Result<Vec<AgentProfile>, String> {
+    model::delete_agent_profile_from(&resolve_agent_profiles_path(), &id)
+}
+
+#[tauri::command]
+fn import_agent_profiles(json: String) -> Result<Vec<AgentProfile>, String> {
+    model::import_agent_profiles_to(&resolve_agent_profiles_path(), &json)
+}
+
+#[tauri::command]
+fn export_agent_profiles() -> Result<String, String> {
+    model::export_agent_profiles_from(&resolve_agent_profiles_path())
+}
+
+// ---------------------------------------------------------------------------
+// M29 PEV Mission Engine: durable state machine + evidence store. Missions
+// live in `~/Library/Application Support/local-server/missions.json` and are
+// written atomically. A corrupt store fails closed (writes refused, reads
+// report the error) so evidence is never overwritten.
+// ---------------------------------------------------------------------------
+
+fn missions_path() -> PathBuf {
+    if let Ok(p) = std::env::var("MISSIONS_JSON") {
+        if !p.is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    home().join("Library/Application Support/local-server/missions.json")
+}
+
+fn ensure_missions_loaded(state: &ServerState) {
+    if let Ok(g) = state.0.lock() {
+        if g.missions_loaded {
+            return;
+        }
+    }
+    match model::load_missions_store(&missions_path()) {
+        Ok(store) => {
+            if let Ok(mut g) = state.0.lock() {
+                if !g.missions_loaded {
+                    g.missions = store.missions;
+                    g.missions_loaded = true;
+                    g.missions_corrupt = None;
+                }
+            }
+        }
+        Err(e) => {
+            eprintln!("local-server: missions store rejected (fail closed): {e}");
+            if let Ok(mut g) = state.0.lock() {
+                g.missions_loaded = true;
+                g.missions_corrupt = Some(e);
+            }
+        }
+    }
+}
+
+fn mission_state_err(g: &Inner) -> Result<(), String> {
+    match &g.missions_corrupt {
+        Some(e) => Err(format!(
+            "missions store is corrupt (writes refused until repaired): {e}"
+        )),
+        None => Ok(()),
+    }
+}
+
+fn persist_missions_locked(g: &mut Inner) -> Result<(), String> {
+    let store = model::MissionStore {
+        version: "1.0.0".to_string(),
+        missions: g.missions.clone(),
+    };
+    model::save_missions_store(&missions_path(), &store)
+}
+
+fn mission_index(g: &Inner, id: &str) -> Result<usize, String> {
+    g.missions
+        .iter()
+        .position(|m| m.id == id)
+        .ok_or_else(|| format!("unknown mission '{id}'"))
+}
+
+fn mission_create_inner(
+    state: &ServerState,
+    title: String,
+    description: String,
+    criteria: Vec<String>,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    let title = title.trim().to_string();
+    if title.is_empty() || title.len() > 200 {
+        return Err("mission title must be 1..200 chars".to_string());
+    }
+    if description.len() > 4000 {
+        return Err("mission description exceeds 4000 chars".to_string());
+    }
+    let criteria: Vec<String> = criteria
+        .into_iter()
+        .map(|c| c.trim().to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    if criteria.is_empty() {
+        return Err("mission requires at least one acceptance criterion".to_string());
+    }
+    if criteria.len() > 32 {
+        return Err("mission accepts at most 32 acceptance criteria".to_string());
+    }
+    if criteria.iter().any(|c| c.len() > 500) {
+        return Err("acceptance criterion exceeds 500 chars".to_string());
+    }
+    let now = epoch_secs();
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let mut id = format!("m-{millis}");
+    let mut n = 1;
+    while g.missions.iter().any(|m| m.id == id) {
+        id = format!("m-{millis}-{n}");
+        n += 1;
+        if n > 1000 {
+            return Err("could not allocate a unique mission id".to_string());
+        }
+    }
+    let mut mission = Mission {
+        id,
+        title,
+        description,
+        state: MissionState::Created,
+        created_at: now,
+        updated_at: now,
+        plan: None,
+        acceptance_criteria: criteria,
+        assignments: Vec::new(),
+        events: Vec::new(),
+        artifacts: Vec::new(),
+        approvals: Vec::new(),
+        verifications: Vec::new(),
+        last_error: String::new(),
+    };
+    model::mission_push_event(&mut mission, now, "created", "mission created".to_string())?;
+    g.missions.push(mission.clone());
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions.pop();
+        return Err(e);
+    }
+    Ok(mission)
+}
+
+fn validate_mission_plan(plan: &MissionPlan) -> Result<(), String> {
+    if plan.summary.len() > 2000 {
+        return Err("plan summary exceeds 2000 chars".to_string());
+    }
+    if plan.steps.is_empty() {
+        return Err("plan must contain at least one step".to_string());
+    }
+    if plan.steps.len() > 64 {
+        return Err("plan accepts at most 64 steps".to_string());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let profiles = model::load_agent_profiles(&resolve_agent_profiles_path())?;
+    for s in &plan.steps {
+        if s.id.trim().is_empty() || s.id.len() > 64 {
+            return Err("plan step id must be 1..64 chars".to_string());
+        }
+        if !seen.insert(s.id.as_str()) {
+            return Err(format!("duplicate plan step id '{}'", s.id));
+        }
+        if s.title.trim().is_empty() || s.title.len() > 200 {
+            return Err(format!("plan step '{}' needs a title (1..200 chars)", s.id));
+        }
+        if s.prompt.len() > 4000 {
+            return Err(format!("plan step '{}' prompt exceeds 4000 chars", s.id));
+        }
+        if !s.profile.trim().is_empty() && !profiles.iter().any(|p| p.id == s.profile) {
+            return Err(format!(
+                "plan step '{}' references unknown agent profile '{}'",
+                s.id, s.profile
+            ));
+        }
+        if s.acceptance.iter().any(|a| a.trim().is_empty() || a.len() > 500) {
+            return Err(format!(
+                "plan step '{}' acceptance entries must be 1..500 chars",
+                s.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn mission_set_plan_inner(
+    state: &ServerState,
+    id: &str,
+    plan: MissionPlan,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    validate_mission_plan(&plan)?;
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    match m.state {
+        MissionState::Created => {
+            m.plan = Some(plan);
+            model::mission_apply_transition(&mut m, MissionState::Planning, now, "plan submitted")?;
+        }
+        MissionState::Planning => {
+            m.plan = Some(plan);
+            m.updated_at = now;
+            let steps = m.plan.as_ref().map(|p| p.steps.len()).unwrap_or(0);
+            model::mission_push_event(
+                &mut m,
+                now,
+                "plan",
+                format!("plan updated ({steps} step(s))"),
+            )?;
+        }
+        MissionState::AwaitingApproval => {
+            m.plan = Some(plan);
+            model::mission_apply_transition(
+                &mut m,
+                MissionState::Planning,
+                now,
+                "plan changed; approval must be re-issued for the new plan hash",
+            )?;
+        }
+        other => {
+            return Err(format!(
+                "plan can only be set in CREATED, PLANNING or AWAITING_APPROVAL (mission is {})",
+                other.as_str()
+            ))
+        }
+    }
+    if let Some(p) = &m.plan {
+        let mut assigned: Vec<String> = Vec::new();
+        for s in &p.steps {
+            let prof = s.profile.trim();
+            if !prof.is_empty() && !assigned.iter().any(|a| a == prof) {
+                assigned.push(prof.to_string());
+            }
+        }
+        m.assignments = assigned;
+    }
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+fn mission_transition_inner(
+    state: &ServerState,
+    id: &str,
+    to: MissionState,
+    note: &str,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    if note.len() > 500 {
+        return Err("transition note exceeds 500 chars".to_string());
+    }
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    model::mission_apply_transition(&mut m, to, now, note)?;
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+fn mission_approve_inner(
+    state: &ServerState,
+    id: &str,
+    by: &str,
+    decision: &str,
+    note: &str,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    if by.len() > 128 || note.len() > 500 {
+        return Err("approver or note exceeds length limit".to_string());
+    }
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    model::mission_record_approval(&mut m, now, by, decision, note)?;
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+fn mission_event_inner(
+    state: &ServerState,
+    id: &str,
+    kind: &str,
+    detail: &str,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    if kind.trim().is_empty() || kind.len() > 64 {
+        return Err("event kind must be 1..64 chars".to_string());
+    }
+    if detail.len() > 4000 {
+        return Err("event detail exceeds 4000 chars".to_string());
+    }
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    if m.state.is_terminal() {
+        return Err(format!(
+            "mission is {} (terminal); no new events accepted",
+            m.state.as_str()
+        ));
+    }
+    model::mission_push_event(&mut m, now, kind, detail.to_string())?;
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+fn mission_artifact_inner(
+    state: &ServerState,
+    id: &str,
+    name: &str,
+    kind: &str,
+    content: &str,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    if name.trim().is_empty() || name.len() > 200 {
+        return Err("artifact name must be 1..200 chars".to_string());
+    }
+    if kind.len() > 64 {
+        return Err("artifact kind exceeds 64 chars".to_string());
+    }
+    if content.len() > 200_000 {
+        return Err("artifact content exceeds 200000 chars".to_string());
+    }
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    if m.state.is_terminal() {
+        return Err(format!(
+            "mission is {} (terminal); no new artifacts accepted",
+            m.state.as_str()
+        ));
+    }
+    if m.artifacts.len() >= 500 {
+        return Err("mission artifact store is full (500)".to_string());
+    }
+    m.artifacts.push(model::MissionArtifact {
+        at: now,
+        name: name.to_string(),
+        kind: kind.to_string(),
+        content: content.to_string(),
+    });
+    m.updated_at = now;
+    model::mission_push_event(
+        &mut m,
+        now,
+        "artifact",
+        format!("attached {kind} '{name}' ({} chars)", content.len()),
+    )?;
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+fn mission_verify_inner(
+    state: &ServerState,
+    id: &str,
+    criterion: &str,
+    test: &str,
+    status: &str,
+    evidence: &str,
+) -> Result<Mission, String> {
+    ensure_missions_loaded(state);
+    if test.len() > 300 || evidence.len() > 8000 {
+        return Err("verification test or evidence exceeds length limit".to_string());
+    }
+    let now = epoch_secs();
+    let mut g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    let idx = mission_index(&g, id)?;
+    let mut m = g.missions[idx].clone();
+    if m.state.is_terminal() {
+        return Err(format!(
+            "mission is {} (terminal); verification is closed",
+            m.state.as_str()
+        ));
+    }
+    if !m.acceptance_criteria.iter().any(|c| c == criterion) {
+        return Err(format!(
+            "criterion '{criterion}' is not part of this mission's acceptance criteria"
+        ));
+    }
+    model::mission_record_verification(
+        &mut m,
+        MissionVerification {
+            at: now,
+            criterion: criterion.to_string(),
+            test: test.to_string(),
+            status: status.to_string(),
+            evidence: evidence.to_string(),
+        },
+    )?;
+    let backup = g.missions[idx].clone();
+    g.missions[idx] = m.clone();
+    if let Err(e) = persist_missions_locked(&mut g) {
+        g.missions[idx] = backup;
+        return Err(e);
+    }
+    Ok(m)
+}
+
+#[tauri::command]
+fn create_mission(
+    state: State<ServerState>,
+    title: String,
+    description: String,
+    criteria: Vec<String>,
+) -> Result<Mission, String> {
+    mission_create_inner(&state, title, description, criteria)
+}
+
+#[tauri::command]
+fn set_mission_plan(
+    state: State<ServerState>,
+    id: String,
+    plan: MissionPlan,
+) -> Result<Mission, String> {
+    mission_set_plan_inner(&state, &id, plan)
+}
+
+#[tauri::command]
+fn transition_mission(
+    state: State<ServerState>,
+    id: String,
+    to: MissionState,
+    note: String,
+) -> Result<Mission, String> {
+    mission_transition_inner(&state, &id, to, &note)
+}
+
+#[tauri::command]
+fn approve_mission(
+    state: State<ServerState>,
+    id: String,
+    by: String,
+    decision: String,
+    note: String,
+) -> Result<Mission, String> {
+    mission_approve_inner(&state, &id, &by, &decision, &note)
+}
+
+#[tauri::command]
+fn record_mission_event(
+    state: State<ServerState>,
+    id: String,
+    kind: String,
+    detail: String,
+) -> Result<Mission, String> {
+    mission_event_inner(&state, &id, &kind, &detail)
+}
+
+#[tauri::command]
+fn add_mission_artifact(
+    state: State<ServerState>,
+    id: String,
+    name: String,
+    kind: String,
+    content: String,
+) -> Result<Mission, String> {
+    mission_artifact_inner(&state, &id, &name, &kind, &content)
+}
+
+#[tauri::command]
+fn verify_mission(
+    state: State<ServerState>,
+    id: String,
+    criterion: String,
+    test: String,
+    status: String,
+    evidence: String,
+) -> Result<Mission, String> {
+    mission_verify_inner(&state, &id, &criterion, &test, &status, &evidence)
+}
+
+#[tauri::command]
+fn list_missions(state: State<ServerState>) -> Result<Vec<Mission>, String> {
+    ensure_missions_loaded(&state);
+    let g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    Ok(g.missions.clone())
+}
+
+#[tauri::command]
+fn get_mission(state: State<ServerState>, id: String) -> Result<Option<Mission>, String> {
+    ensure_missions_loaded(&state);
+    let g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    Ok(g.missions.iter().find(|m| m.id == id).cloned())
 }
 
 #[tauri::command]
@@ -3001,6 +3598,7 @@ fn enqueue_task(
     service: String,
     model: String,
     prompt: String,
+    profile: Option<&str>,
 ) -> Result<TaskRecord, String> {
     let agent = if agent.trim().is_empty() {
         "local-server UI".to_string()
@@ -3008,6 +3606,18 @@ fn enqueue_task(
         agent
     };
     validate_task_submission(&agent, &service, &model, &prompt)?;
+    // M28 permission boundary: every task submission passes the profile gate.
+    let actor = authorize_agent_action(profile, "tasks:submit")?;
+    if let Some(pid) = profile.map(str::trim).filter(|s| !s.is_empty()) {
+        if !actor.modelPreferences.is_empty()
+            && !actor.modelPreferences.iter().any(|m| m.model == model)
+        {
+            return Err(format!(
+                "model '{model}' is not in agent profile '{}' modelPreferences",
+                actor.id
+            ));
+        }
+    }
     memory_guard_check(state, &service, &model)?;
     let now = epoch_secs();
     let millis = std::time::SystemTime::now()
@@ -3130,8 +3740,9 @@ async fn submit_task(
     service: String,
     model: String,
     prompt: String,
+    profile: Option<String>,
 ) -> Result<TaskRecord, String> {
-    enqueue_task(&state, agent, service, model, prompt)
+    enqueue_task(&state, agent, service, model, prompt, profile.as_deref())
 }
 
 #[tauri::command]
@@ -3287,6 +3898,8 @@ fn list_repos() -> Vec<RepoInfo> {
 
 #[tauri::command]
 fn repo_snapshot(id: String) -> Result<RepoSnapshot, String> {
+    // M28: repo filesystem reads pass the profile permission gate.
+    authorize_agent_action(None, "filesystem:read")?;
     let (def, path) = find_repo(&id)?;
     Ok(snapshot_for(&def, &path))
 }
@@ -3297,6 +3910,7 @@ fn debug_repo(state: State<ServerState>, id: String) -> Result<DebugReport, Stri
 }
 
 fn debug_repo_inner(state: &ServerState, id: &str) -> Result<DebugReport, String> {
+    authorize_agent_action(None, "filesystem:read")?;
     let (def, path) = find_repo(id)?;
     let snap = snapshot_for(&def, &path);
     let mut checks: Vec<DebugCheck> = Vec::new();
@@ -4766,6 +5380,16 @@ fn handle_api_request(
         | ("POST", ["api", "v1", "optimizer", "collective", "run"]) => Some("optimizer:configure"),
         ("POST", ["api", "v1", "optimizer", "residency", _, "pin"])
         | ("POST", ["api", "v1", "optimizer", "residency", _, "unpin"]) => Some("optimizer:pin"),
+        ("GET", ["api", "v1", "missions"]) | ("GET", ["api", "v1", "missions", _]) => {
+            Some("missions:read")
+        }
+        ("POST", ["api", "v1", "missions"])
+        | ("POST", ["api", "v1", "missions", _, "plan"])
+        | ("POST", ["api", "v1", "missions", _, "transition"])
+        | ("POST", ["api", "v1", "missions", _, "events"])
+        | ("POST", ["api", "v1", "missions", _, "artifacts"])
+        | ("POST", ["api", "v1", "missions", _, "verify"]) => Some("missions:write"),
+        ("POST", ["api", "v1", "missions", _, "approve"]) => Some("missions:approve"),
         ("POST", ["api", "tasks"]) => Some("tasks:submit"),
         ("POST", ["api", "tasks", _, "cancel"]) => Some("tasks:cancel"),
         ("POST", ["api", "services", _, "start"]) | ("POST", ["api", "services", _, "stop"]) => {
@@ -5655,7 +6279,7 @@ fn handle_api_request(
                 let a = get("agent");
                 if a.is_empty() { "local-server UI".to_string() } else { a }
             };
-            match enqueue_task(state, agent, get("service"), get("model"), get("prompt")) {
+            match enqueue_task(state, agent, get("service"), get("model"), get("prompt"), v.get("profile").and_then(|x| x.as_str())) {
                 Ok(rec) => api_json(req, 201, &serde_json::to_value(&rec).unwrap_or_default()),
                 Err(e) => api_json(req, 400, &err(&e)),
             }
@@ -5690,8 +6314,125 @@ fn handle_api_request(
             Ok(out) => api_json(req, 200, &serde_json::json!({ "ok": true, "output": out })),
             Err(e) => api_json(req, 500, &err(&e)),
         },
+        // --- M29 PEV Mission Engine API (RBAC: missions:read/write/approve).
+        ("GET", ["api", "v1", "missions"]) => {
+            ensure_missions_loaded(state);
+            match list_missions_from(state) {
+                Ok(missions) => {
+                    api_json(req, 200, &serde_json::json!({ "missions": missions }))
+                }
+                Err(e) => api_json(req, 503, &err(&e)),
+            }
+        }
+        ("GET", ["api", "v1", "missions", id]) => {
+            ensure_missions_loaded(state);
+            match get_mission_from(state, id) {
+                Ok(Some(m)) => api_json(req, 200, &serde_json::to_value(&m).unwrap_or_default()),
+                Ok(None) => api_json(req, 404, &err(&format!("unknown mission '{id}'"))),
+                Err(e) => api_json(req, 503, &err(&e)),
+            }
+        }
+        ("POST", ["api", "v1", "missions"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let criteria: Vec<String> = v
+                .get("criteria")
+                .and_then(|x| x.as_array())
+                .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let title = v.get("title").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let description = v.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            match mission_create_inner(state, title, description, criteria) {
+                Ok(m) => api_json(req, 201, &serde_json::to_value(&m).unwrap_or_default()),
+                Err(e) => api_json(req, 400, &err(&e)),
+            }
+        }
+        ("POST", ["api", "v1", "missions", id, "plan"]) => {
+            let plan: MissionPlan = match serde_json::from_str(&body) {
+                Ok(p) => p,
+                Err(e) => return api_json(req, 400, &err(&format!("invalid plan: {e}"))),
+            };
+            mission_api_result(req, mission_set_plan_inner(state, id, plan))
+        }
+        ("POST", ["api", "v1", "missions", id, "transition"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let to: MissionState = match serde_json::from_value(v.get("to").cloned().unwrap_or_default()) {
+                Ok(s) => s,
+                Err(_) => return api_json(req, 400, &err("to must be a mission state name")),
+            };
+            let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
+            mission_api_result(req, mission_transition_inner(state, id, to, note))
+        }
+        ("POST", ["api", "v1", "missions", id, "approve"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let by = v.get("by").and_then(|x| x.as_str()).unwrap_or(role.as_str());
+            let decision = v.get("decision").and_then(|x| x.as_str()).unwrap_or("");
+            let note = v.get("note").and_then(|x| x.as_str()).unwrap_or("");
+            mission_api_result(req, mission_approve_inner(state, id, by, decision, note))
+        }
+        ("POST", ["api", "v1", "missions", id, "events"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let kind = v.get("kind").and_then(|x| x.as_str()).unwrap_or("");
+            let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("");
+            mission_api_result(req, mission_event_inner(state, id, kind, detail))
+        }
+        ("POST", ["api", "v1", "missions", id, "artifacts"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+            mission_api_result(
+                req,
+                mission_artifact_inner(state, id, get("name"), get("kind"), get("content")),
+            )
+        }
+        ("POST", ["api", "v1", "missions", id, "verify"]) => {
+            let v: serde_json::Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return api_json(req, 400, &err("body must be JSON")),
+            };
+            let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("");
+            mission_api_result(
+                req,
+                mission_verify_inner(state, id, get("criterion"), get("test"), get("status"), get("evidence")),
+            )
+        }
         _ => api_json(req, 404, &err("not found")),
     }
+}
+
+fn mission_api_result(req: tiny_http::Request, result: Result<Mission, String>) {
+    match result {
+        Ok(m) => api_json(req, 200, &serde_json::to_value(&m).unwrap_or_default()),
+        Err(e) => {
+            let code = if e.starts_with("unknown mission") { 404 } else { 400 };
+            api_json(req, code, &serde_json::json!({ "error": e }));
+        }
+    }
+}
+
+fn list_missions_from(state: &ServerState) -> Result<Vec<Mission>, String> {
+    let g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    Ok(g.missions.clone())
+}
+
+fn get_mission_from(state: &ServerState, id: &str) -> Result<Option<Mission>, String> {
+    let g = state.0.lock().map_err(|e| e.to_string())?;
+    mission_state_err(&g)?;
+    Ok(g.missions.iter().find(|m| m.id == id).cloned())
 }
 
 fn start_api_server_inner(state: &ServerState, port: u16) -> Result<u16, String> {
@@ -6331,6 +7072,19 @@ pub fn run() {
             restart_agent_server,
             adopt_agent_server,
             load_agent_profiles,
+            save_agent_profile,
+            delete_agent_profile,
+            import_agent_profiles,
+            export_agent_profiles,
+            create_mission,
+            set_mission_plan,
+            transition_mission,
+            approve_mission,
+            record_mission_event,
+            add_mission_artifact,
+            verify_mission,
+            list_missions,
+            get_mission,
             open_big_window,
             apply_wired_limit,
             set_wired_limit,
@@ -7314,5 +8068,102 @@ mod tests {
         // cutoff = 2200: 1000/1600/2199 expire, 2200 (exactly 10 min old) retained
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].at, 2200);
+    }
+
+    #[test]
+    fn m29_mission_engine_flow_and_profile_gate() {
+        use model::{MissionState as St, MissionStep};
+        // M28 permission gate: planner may submit tasks, tester may not.
+        assert!(authorize_agent_action(Some("planner-1"), "tasks:submit").is_ok());
+        assert!(authorize_agent_action(Some("tester-1"), "tasks:submit").is_err());
+        assert!(authorize_agent_action(Some("nobody"), "tasks:submit").is_err());
+        assert!(authorize_agent_action(None, "filesystem:read").is_ok());
+
+        // RBAC additions for missions.
+        assert!(role_allows("viewer", "missions:read"));
+        assert!(!role_allows("viewer", "missions:write"));
+        assert!(role_allows("operator", "missions:write"));
+        assert!(!role_allows("operator", "missions:approve"));
+        assert!(role_allows("admin", "missions:approve"));
+
+        let path = std::env::temp_dir().join(format!("lsms-missions-flow-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::env::set_var("MISSIONS_JSON", &path);
+        let state = ServerState::default();
+        let m = mission_create_inner(
+            &state,
+            "Ship M29".into(),
+            "PEV".into(),
+            vec!["cargo test passes".into()],
+        )
+        .unwrap();
+        assert_eq!(m.state, St::Created);
+        let id = m.id.clone();
+
+        // Gate: cannot skip planning.
+        assert!(mission_transition_inner(&state, &id, St::Executing, "").is_err());
+        let plan = MissionPlan {
+            summary: "plan".into(),
+            steps: vec![MissionStep {
+                id: "s1".into(),
+                title: "Implement".into(),
+                profile: "coder-1".into(),
+                model: "qwen4-35b".into(),
+                service: "llama-router".into(),
+                prompt: "code".into(),
+                acceptance: vec!["cargo test passes".into()],
+                status: "pending".into(),
+            }],
+        };
+        let m = mission_set_plan_inner(&state, &id, plan.clone()).unwrap();
+        assert_eq!(m.state, St::Planning);
+        assert_eq!(m.assignments, vec!["coder-1".to_string()]);
+
+        // Unknown profile in plan rejected without changing the mission.
+        let mut bad = plan.clone();
+        bad.steps[0].profile = "ghost".into();
+        assert!(mission_set_plan_inner(&state, &id, bad).is_err());
+
+        let m = mission_transition_inner(&state, &id, St::AwaitingApproval, "ready").unwrap();
+        assert_eq!(m.state, St::AwaitingApproval);
+        assert!(mission_transition_inner(&state, &id, St::Executing, "").is_err());
+        let m = mission_approve_inner(&state, &id, "release-agent-1", "approved", "ok").unwrap();
+        assert_eq!(m.approvals.len(), 1);
+
+        mission_event_inner(&state, &id, "agent", "agent 200 OK").unwrap();
+        mission_artifact_inner(&state, &id, "diff.txt", "text", "+ fix").unwrap();
+        mission_transition_inner(&state, &id, St::Executing, "go").unwrap();
+        mission_transition_inner(&state, &id, St::Verifying, "verify").unwrap();
+
+        // Completion gate: a successful agent response is not verification.
+        assert!(mission_transition_inner(&state, &id, St::Completed, "").is_err());
+        assert!(mission_verify_inner(&state, &id, "some other criterion", "t", "passed", "e").is_err());
+        mission_verify_inner(
+            &state,
+            &id,
+            "cargo test passes",
+            "cargo test",
+            "passed",
+            "32 passed",
+        )
+        .unwrap();
+        let done = mission_transition_inner(&state, &id, St::Completed, "verified").unwrap();
+        assert_eq!(done.state, St::Completed);
+        assert_eq!(done.verifications.len(), 1);
+        assert_eq!(done.artifacts.len(), 1);
+        assert!(done.events.len() >= 7);
+
+        // Terminal: no further events or verifications.
+        assert!(mission_event_inner(&state, &id, "agent", "late").is_err());
+        assert!(mission_verify_inner(&state, &id, "cargo test passes", "cargo test", "failed", "x").is_err());
+
+        // Persisted on disk and reloads intact.
+        let stored = model::load_missions_store(&path).unwrap();
+        assert_eq!(stored.missions.len(), 1);
+        assert_eq!(stored.missions[0].state, St::Completed);
+        assert_eq!(stored.missions[0].artifacts[0].content, "+ fix");
+
+        std::env::remove_var("MISSIONS_JSON");
+        let _ = std::fs::remove_file(&path);
     }
 }

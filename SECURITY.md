@@ -45,6 +45,8 @@ widens a bind, and flags the Ollama case in `AUDIT_REPORT.md` (A-02).
 ## Other controls
 
 - Central-schema fail-closed validation on every registry/task boundary (invalid config never runs).
+- **Agent profile permission boundary (D-061, T-128):** `config/agent-profiles.json` is enforced deny-by-default in Rust (`profile_allows_action` + `authorize_agent_action`). Every task submission (`enqueue_task`, Tauri `submit_task` + `POST /api/tasks`, optional `profile` id with `modelPreferences` check) and repo filesystem read (`repo_snapshot`, `debug_repo`) requires an allowing profile; registry parse/validation failure denies. Profile writes (`save_agent_profile`, `delete_agent_profile`, `import_agent_profiles`) validate the whole set then write atomically (temp+fsync+rename); a corrupt registry is surfaced and never overwritten.
+- **Mission API RBAC (D-062, M29):** `/api/v1/missions*` requires `missions:read` (viewer+), `missions:write` (operator+) or `missions:approve` (admin). Approval is bound to the FNV-1a plan hash; `COMPLETED` requires each acceptance criterion's latest verification to be `passed` with a named test. Mission store (`missions.json`) fails closed when corrupt (writes refused).
 - Task/viewer redaction; task prompts are user content — treat window/task history as private (in-memory only).
 - `macos-private-api` transparency: local distribution only, not App Store (D-009/KI-005).
 - Dependencies: Rust crates via Cargo.lock; JS deps currently via symlink (KI-001) — audit `node_modules`
