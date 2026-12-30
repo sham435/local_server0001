@@ -1704,9 +1704,11 @@ document.querySelectorAll<HTMLButtonElement>(".copy-btn").forEach((btn) => {
 $("free-memory").onclick = async () => {
   try {
     const r = await invoke<FreeReport>("free_memory");
+    showActionReport(freeReportText(r), true);
     statusEl.textContent = `Freed ~${Math.round(r.freed_mb)} MB — ${r.steps.join("; ")}`.slice(0, 110);
     statusEl.className = "on";
   } catch (e) {
+    showActionReport(`Free memory failed: ${String(e)}`, false);
     statusEl.textContent = `⚠ ${String(e).slice(0, 90)}`;
     statusEl.className = "off";
   }
@@ -1725,13 +1727,63 @@ openBigBtn.onclick = async () => {
   }
 };
 
+// Rule 10 (copyable by default / KI-015): Free memory and Server optimise
+// reports keep every step, every hint and the resulting system state in
+// full — the header #status line only shows a 110-char summary and is
+// overwritten by the 2 s poll, so reports live in their own strip with Copy.
+let lastActionReportText = "";
+const actionReportEl = $("action-report");
+const actionReportTextEl = $("action-report-text");
+const actionCopyBtn = $("action-copy") as HTMLButtonElement;
+
+function reportSystemLine(system: SystemResources | undefined): string {
+  return system ? `System: ${overviewSystemLine(system)}` : "";
+}
+
+function optimiseReportText(r: OptimiseReport): string {
+  const lines: string[] = [
+    `Server optimise — freed ~${Math.round(r.freed_mb)} MB · pressure before: ${r.pressure_before}`,
+    r.steps.length
+      ? `Steps:\n${r.steps.map((s) => ` • ${s}`).join("\n")}`
+      : "Steps: none (nothing app-controllable needed changing)",
+  ];
+  if (r.advice.length) lines.push(`Hints:\n${r.advice.map((a) => ` • ${a}`).join("\n")}`);
+  const sysLine = reportSystemLine(r.system);
+  if (sysLine) lines.push(sysLine);
+  return lines.join("\n");
+}
+
+function freeReportText(r: FreeReport): string {
+  const lines: string[] = [
+    `Free memory — freed ~${Math.round(r.freed_mb)} MB`,
+    `Steps:\n${r.steps.map((s) => ` • ${s}`).join("\n")}`,
+  ];
+  const sysLine = reportSystemLine(r.system);
+  if (sysLine) lines.push(sysLine);
+  return lines.join("\n");
+}
+
+function showActionReport(text: string, ok: boolean) {
+  lastActionReportText = text;
+  actionReportTextEl.textContent = text;
+  actionReportEl.hidden = false;
+  actionReportEl.classList.toggle("err", !ok);
+}
+
+actionCopyBtn.onclick = () => copyText(lastActionReportText, actionCopyBtn);
+($("action-dismiss") as HTMLButtonElement).onclick = () => {
+  actionReportEl.hidden = true;
+};
+
 $("server-optimise").onclick = async () => {
   try {
     const r = await invoke<OptimiseReport>("server_optimise");
+    showActionReport(optimiseReportText(r), true);
     const detail = r.steps.length ? r.steps.join("; ") : r.advice.join("; ");
     statusEl.textContent = `Optimise: freed ~${Math.round(r.freed_mb)} MB — ${detail}`.slice(0, 110);
     statusEl.className = "on";
   } catch (e) {
+    showActionReport(`Server optimise failed: ${String(e)}`, false);
     statusEl.textContent = `⚠ ${String(e).slice(0, 90)}`;
     statusEl.className = "off";
   }

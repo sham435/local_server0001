@@ -109,7 +109,8 @@
     <div class="row" style="margin-top:10px">
       <button id="optimise-btn" title="Watchdog-guided: unload router model / stop managed duplicates when pressure or parallel heavy usage is high (admin token required if RBAC on)">Server optimise</button>
       <button id="wd-dismiss-btn" title="Clear watchdog alerts (they also auto-expire after 10 minutes)">Dismiss alerts</button>
-      <span id="optimise-result" class="dim"></span>
+      <span id="optimise-result" class="dim" style="flex:1;min-width:0;white-space:pre-wrap"></span>
+      <button id="optimise-copy-btn" hidden title="Copy the full Server optimise report (steps · hints · system state)">Copy hints</button>
     </div>
     <div style="overflow-x:auto;margin-top:10px">
       <table id="resources-table"><thead><tr><th>Service</th><th class="num">PID</th><th class="num">CPU %</th><th class="num">Footprint MB</th><th class="num">RSS MB</th><th style="min-width:140px">Footprint (of 24 GB)</th><th>Status</th></tr></thead><tbody></tbody></table>
@@ -592,15 +593,50 @@ $("wd-dismiss-btn").onclick = async () => {
     $("res-system").textContent = "Dismiss failed: " + String(e).slice(0, 120);
   }
 };
+// Rule 10: keep the full Server optimise report (steps + every hint + system
+// state) so it can be copied out — the visible text and clipboard match.
+let lastOptimiseText = "";
+function optimiseReportText(r) {
+  const sys = r.system || {};
+  const steps = r.steps || [];
+  const advice = r.advice || [];
+  const lines = [
+    `Server optimise — freed ~${Math.round(r.freed_mb)} MB · pressure before: ${r.pressure_before}`,
+    steps.length
+      ? `Steps:\n${steps.map((s) => ` • ${s}`).join("\n")}`
+      : "Steps: none (nothing app-controllable needed changing)",
+  ];
+  if (advice.length) lines.push(`Hints:\n${advice.map((a) => ` • ${a}`).join("\n")}`);
+  if (r.system) {
+    lines.push(
+      `System: pressure ${sys.pressure} · free ${sys.free_mem_mb} MB · swap ${sys.swap_used_mb ?? 0} MB (in ${(sys.swap_in_per_sec ?? 0).toFixed(0)}/s · out ${(sys.swap_out_per_sec ?? 0).toFixed(0)}/s) · compressed ${sys.compressed_mb ?? 0} MB · Metal wired ${
+        sys.wired_ok ? `${sys.wired_limit_mb} MB ✓` : `${sys.wired_limit_mb} MB (reset — reapply)`
+      }`
+    );
+  }
+  return lines.join("\n");
+}
+$("optimise-copy-btn").onclick = async () => {
+  const btn = $("optimise-copy-btn");
+  try {
+    await navigator.clipboard.writeText(lastOptimiseText || $("optimise-result").textContent || "");
+    btn.textContent = "Copied ✓";
+    setTimeout(() => (btn.textContent = "Copy hints"), 1200);
+  } catch (e) { /* clipboard unavailable */ }
+};
 $("optimise-btn").onclick = async () => {
   $("optimise-result").textContent = "Optimising…";
+  $("optimise-copy-btn").hidden = true;
   try {
     const r = await api("/api/server-optimise", { method: "POST" });
-    const detail = (r.steps && r.steps.length ? r.steps.join("; ") : (r.advice || []).join("; "));
-    $("optimise-result").textContent = `Freed ~${Math.round(r.freed_mb)} MB — ${detail}`;
+    lastOptimiseText = optimiseReportText(r);
+    $("optimise-result").textContent = lastOptimiseText;
+    $("optimise-copy-btn").hidden = false;
     loadAll();
   } catch (e) {
-    $("optimise-result").textContent = String(e).slice(0, 160);
+    lastOptimiseText = `Server optimise failed: ${String(e)}`;
+    $("optimise-result").textContent = lastOptimiseText;
+    $("optimise-copy-btn").hidden = false;
   }
 };
 window.addEventListener("resize", () => loadAll());

@@ -771,6 +771,25 @@ button:disabled {
   word-break: break-word;
 }
 
+/* Action reports (Free memory / Server optimise — rule 10): full steps +
+   hints + system state stay visible under the controls row with a Copy
+   button; the header #status line only carries a truncated summary and is
+   overwritten by the 2 s poll. [hidden] must win over .svc-msg's display:flex. */
+.action-report {
+  margin: 0 0 10px;
+}
+.action-report[hidden] {
+  display: none;
+}
+.action-report > span {
+  max-height: 168px;
+  overflow-y: auto;
+  font-size: 11px;
+}
+.action-report > button {
+  flex-shrink: 0;
+}
+
 /* Right-click context menu (macos-design-guidelines 1.4 / 6.2) */
 .ctx-menu {
   position: fixed;
