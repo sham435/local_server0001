@@ -2947,9 +2947,14 @@ pub(crate) fn plan_optimise(
                 "nothing app-controllable to free; external heavy services remain resident (stop them from their own manager)".to_string(),
             );
         }
-    } else {
+    } else if system.wired_ok {
         plan.advice.push(format!(
             "already optimal: pressure {} (available {} MB), {} heavy service(s) resident",
+            system.pressure, system.free_mem_mb, heavy.len()
+        ));
+    } else {
+        plan.advice.push(format!(
+            "no heavy service to free: pressure {} (available {} MB), {} heavy service(s) resident",
             system.pressure, system.free_mem_mb, heavy.len()
         ));
     }
