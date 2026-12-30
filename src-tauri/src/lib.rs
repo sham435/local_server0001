@@ -1779,6 +1779,16 @@ fn llama_loaded_logical_ids() -> std::collections::HashSet<String> {
     out
 }
 
+fn llama_model_state(service_id: &str, status: Option<&str>) -> &'static str {
+    match status {
+        Some("loaded") => "loaded",
+        Some("loading") => "loading",
+        // Standalone servers send no status: listed means loaded.
+        None if service_id != "llama-router" => "loaded",
+        _ => "unloaded",
+    }
+}
+
 fn reconcile_runtime(state: &ServerState) -> RuntimeSnapshot {
     let (resources, system) = compute_resources(state, true);
     let defs = load_services();
@@ -1982,26 +1992,22 @@ fn reconcile_runtime(state: &ServerState) -> RuntimeSnapshot {
                     let logical = logical_for_upstream(&owner.service_id, &upstream)
                         .map(|l| l.id.to_string())
                         .unwrap_or_else(|| upstream.clone());
-                    let state_str = match m
-                        .get("status")
-                        .and_then(|s| s.get("value"))
-                        .and_then(|x| x.as_str())
-                    {
-                        Some("loaded") => "loaded",
-                        Some("unloaded") => "unloaded",
-                        Some("loading") => "loading",
-                        _ => "loaded", // standalone servers have no status field: listed = loaded
-                    };
-                    // Dedupe per (model, instance): the router lists a
-                    // preset twice (id + HF path) — one logical entry only.
-                    if !models.iter().any(|m| {
-                        m.model_id == logical && m.runtime_instance_id == owner.instance_id
+                    let status = m.get("status").and_then(|s| s.get("value")).and_then(|x| x.as_str());
+                    let state_str = llama_model_state(&owner.service_id, status);
+                    // Listed twice (id + HF path): "loaded" wins.
+                    match models.iter_mut().find(|e| {
+                        e.model_id == logical && e.runtime_instance_id == owner.instance_id
                     }) {
-                        models.push(ModelRuntime {
+                        Some(e) => {
+                            if state_str == "loaded" {
+                                e.state = state_str.to_string();
+                            }
+                        }
+                        None => models.push(ModelRuntime {
                             model_id: logical,
                             runtime_instance_id: owner.instance_id.clone(),
                             state: state_str.to_string(),
-                        });
+                        }),
                     }
                 }
             }
@@ -5029,6 +5035,28 @@ fn last_user_prompt(v: &serde_json::Value) -> String {
         .to_string()
 }
 
+fn loaded_logical_model_ids(state: &ServerState) -> std::collections::HashSet<String> {
+    reconcile_runtime(state)
+        .models
+        .iter()
+        .filter(|m| m.state == "loaded")
+        .map(|m| m.model_id.clone())
+        .collect()
+}
+
+/// Loaded chat models, in the order given, without duplicates.
+fn loaded_chat_pool(
+    order: impl IntoIterator<Item = &'static LogicalModel>,
+    loaded: &std::collections::HashSet<String>,
+) -> Vec<&'static LogicalModel> {
+    let mut seen = std::collections::HashSet::new();
+    order
+        .into_iter()
+        .filter(|lm| lm.chat && loaded.contains(&lm.id.to_string()))
+        .filter(|lm| seen.insert(lm.id.to_string()))
+        .collect()
+}
+
 fn pick_running_model(state: &ServerState, task: &str) -> Option<&'static LogicalModel> {
     ensure_benchmarks_loaded(state);
     let (outcomes, benchmarks) = state
@@ -5037,25 +5065,11 @@ fn pick_running_model(state: &ServerState, task: &str) -> Option<&'static Logica
         .map(|g| (g.outcomes.iter().cloned().collect::<Vec<_>>(), g.benchmarks.clone()))
         .unwrap_or_default();
     let ranked = rank_models_for_task(&outcomes, &benchmarks, task);
-    let mut candidates: Vec<&'static LogicalModel> =
-        ranked.iter().filter_map(|(id, _)| logical_model(id)).collect();
-    candidates.extend(LOGICAL_MODELS.iter());
-    candidates.into_iter().find(|lm| {
-        let port = gateway_port_for(lm);
-        let loaded = sync_http_get_json(port, "/models")
-            .and_then(|v| models_list_array(&v).cloned())
-            .unwrap_or_default()
-            .iter()
-            .any(|m| {
-                models_list_id(m).as_deref() == Some(lm.upstream_model)
-                    && m.get("status")
-                        .and_then(|s| s.get("value"))
-                        .and_then(|x| x.as_str())
-                        .map(|s| s == "loaded")
-                        .unwrap_or(true)
-            });
-        loaded || sync_http_ok(port, "/health")
-    })
+    let order = ranked
+        .iter()
+        .filter_map(|(id, _)| logical_model(id))
+        .chain(LOGICAL_MODELS.iter());
+    loaded_chat_pool(order, &loaded_logical_model_ids(state)).into_iter().next()
 }
 
 /// Unload a model from its provider and VERIFY it is gone (router status /
@@ -5123,15 +5137,11 @@ fn collective_chat(state: &ServerState, req: tiny_http::Request, v: &serde_json:
         .map(|g| (g.outcomes.iter().cloned().collect::<Vec<_>>(), g.benchmarks.clone()))
         .unwrap_or_default();
     let ranked = rank_models_for_task(&outcomes, &benchmarks, "deep");
-    let mut running: Vec<&'static LogicalModel> = Vec::new();
-    for (id, _) in &ranked {
-        if let Some(lm) = logical_model(id) {
-            let port = gateway_port_for(lm);
-            if sync_http_ok(port, "/health") {
-                running.push(lm);
-            }
-        }
-    }
+    let order = ranked
+        .iter()
+        .filter_map(|(id, _)| logical_model(id))
+        .chain(LOGICAL_MODELS.iter());
+    let running = loaded_chat_pool(order, &loaded_logical_model_ids(state));
     if running.is_empty() {
         api_json(
             req,
@@ -5222,6 +5232,9 @@ fn collective_chat(state: &ServerState, req: tiny_http::Request, v: &serde_json:
                 .unwrap_or_default();
             let mut stages = first_stages;
             stages.extend(second_stages);
+            for (i, stage) in stages.iter_mut().enumerate() {
+                stage["stage"] = serde_json::json!(i);
+            }
             let completion: u64 = stages
                 .iter()
                 .filter_map(|s| s.get("completion_tokens").and_then(|x| x.as_u64()))
@@ -5553,6 +5566,9 @@ fn handle_api_request(
             } else {
                 None
             };
+            if model_req == "local-auto" && picked.is_none() {
+                return api_json(req, 503, &openai_error("no loaded chat model for local-auto", "server_busy"));
+            }
             let Some(lm) = picked.or_else(|| logical_model(&model_req)) else {
                 let mut available = LOGICAL_MODELS.iter().map(|m| m.id).collect::<Vec<_>>();
                 available.extend(ORCHESTRATOR_MODELS.iter().map(|(id, _)| *id));
@@ -8165,5 +8181,34 @@ mod tests {
 
         std::env::remove_var("MISSIONS_JSON");
         let _ = std::fs::remove_file(&path);
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    #[test]
+    fn pool_has_only_loaded_chat_models_once() {
+        let target = LOGICAL_MODELS.iter().find(|m| m.chat).unwrap();
+        let loaded = std::collections::HashSet::from([target.id.to_string()]);
+        let order = LOGICAL_MODELS.iter().chain(LOGICAL_MODELS.iter());
+        let pool = loaded_chat_pool(order, &loaded);
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool[0].id, target.id);
+        assert!(loaded_chat_pool(LOGICAL_MODELS.iter(), &Default::default()).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn only_explicit_loaded_counts_for_router() {
+        assert_eq!(llama_model_state("llama-router", Some("loaded")), "loaded");
+        assert_eq!(llama_model_state("llama-router", None), "unloaded");
+        assert_eq!(llama_model_state("llama-router", Some("failed")), "unloaded");
+        assert_eq!(llama_model_state("standalone", None), "loaded");
     }
 }
